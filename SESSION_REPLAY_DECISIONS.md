@@ -37,9 +37,12 @@ glyphs, true scroll events.
 
 ## 2. Decisions already made — alternatives considered & rationale
 
-Two of these were genuine choices among live alternatives (2.1, 2.3); two
+Five decisions, recorded with the rejected options so the team can challenge
+them: three were genuine choices among live alternatives (2.1, 2.3, 2.5); two
 were effectively *given/forced* by the goal or by an earlier decision (2.2,
-2.4). Recorded here with the rejected options so the team can challenge them.
+2.4). The strategic native-backed-vs-standalone axis — formerly the big open
+question in §3.0 — was resolved by the team on **2026-06-25** and is now
+recorded as **2.5**.
 
 ### 2.1 Dart-side render-tree capture — **genuine choice (3 options)**
 
@@ -90,30 +93,57 @@ got wrong and fixed during live validation).
   content is in Dart; redaction must happen there, before serialization, so
   nothing sensitive ever leaves the device.
 
+### 2.5 Native-backed architecture — genuine choice, **decided 2026-06-25**
+
+The strategic axis (formerly the big open question in §3.0): does Flutter lean
+on the native agents, or stand alone?
+
+- **Flutter-standalone** (Dart owns transport, sampling, and config fetch) —
+  *rejected.* Would duplicate proven native infrastructure in Dart
+  (gzip/batching/offline-store/retry, the `sessionreplay` ingest endpoint +
+  auth, and sampling + recording-mode resolution) and diverge from how every
+  other New Relic agent ships. Its only advantage was shipping with no
+  cross-team dependency.
+- **Native-backed** — **chosen (team decision, 2026-06-25).** Reuse what the
+  native iOS/Android agents already do "as best we can," and **expose the
+  public APIs Flutter needs**: a session-replay **config getter** and a
+  **`recordSessionReplayEvent`-style ingest hook** that feeds the existing
+  native uploader. Consistent with every other agent; native keeps ownership of
+  sampling + recording-mode + upload, and Dart only captures, masks, and
+  forwards events. Cost: cross-team API work — chiefly the iOS public getter
+  (see §C).
+
+This resolves the pivotal question **B1** (**yes** — native will accept and
+upload Flutter rrweb blobs, via the API we expose) and settles transport,
+config source, and sampling ownership in one stroke. **No DACI needed** — the
+decision was clear once the team chose to reuse native infra. We have repo
+access to the native agents and will land the API additions ourselves.
+
 ---
 
 ## 3. Open decisions — grouped by who needs to weigh in
 
-### 3.0 The one axis that drives most of this
+### 3.0 The axis that drove most of this — **RESOLVED: native-backed (2026-06-25)**
 
-Masking and transport look like two questions but **collapse into a single
+Masking and transport looked like two questions but **collapsed into a single
 strategic axis: how much does Flutter lean on the native agent vs. stand
-alone?** The reasoning:
+alone?** The team resolved it on **2026-06-25 → native-backed** (see §2.5):
+reuse the native agents' proven infrastructure and expose the public APIs
+Flutter needs. The reasoning that led there:
 
 - **Masking is always done in Flutter** — fixed in every option (native can't
-  see the views). Not a decision. What's pluggable is the two *edges* around
-  it: where the masking **config** comes from, and how events **get out**
-  (transport).
+  see the views). Never a decision. What was pluggable is the two *edges*
+  around it: where the masking **config** comes from, and how events **get
+  out** (transport).
 - **Transport choice cascades into config + sampling ownership:**
-  - If **native uploads our events** → native also owns sampling +
+  - **native uploads our events** *(chosen)* → native also owns sampling +
     recording-mode, and Flutter just *reads* the resolved masking config.
-  - If **Flutter uploads its own events** → Flutter must *also* own
-    sampling/recording-mode, and either fetch config itself or run on
-    app-provided config only.
+  - ~~Flutter uploads its own events~~ *(rejected)* → Flutter would have to
+    *also* own sampling/recording-mode and fetch/define config itself.
 
-So the two coherent end-states:
+The two end-states that were on the table (✅ = chosen):
 
-| | **Native-backed** (lean on native) | **Flutter-standalone** |
+| | ✅ **Native-backed** (lean on native) | ~~Flutter-standalone~~ |
 |---|---|---|
 | Masking config | read native-resolved via a bridge | app-provided flags (± own fetch) |
 | Transport | native `recordSessionReplayEvent()` → native uploader | Flutter gzip/endpoint/offline/retry |
@@ -121,20 +151,17 @@ So the two coherent end-states:
 | Reuses proven infra | yes (all of it) | no (rebuild it) |
 | Cross-team dependency | yes (esp. iOS) | no (ships solo) |
 
-**The single pivotal question that resolves the axis:** *will the native
-iOS/Android agents accept and upload Flutter-produced rrweb blobs?* (B1)
-- **Yes** → native-backed is the clear path (consistent with every other
-  agent); the work is two native additions — a config *getter* and an event
-  *ingest* API.
-- **No** → Flutter-standalone is forced; we also need the ingest endpoint/auth
-  and must own sampling.
+**Pivotal question B1 — *will the native iOS/Android agents accept and upload
+Flutter-produced rrweb blobs?* — is answered YES:** we will expose the two
+native additions that make it so (a config *getter* and an event *ingest*
+API). That settles transport, config source, and sampling ownership together.
 
-**This does not block starting.** The masking *engine* (Flutter-side
+**What remains genuinely open is now API *design*, not architecture** — the
+exact shape of the native config getter + ingest API (the "Native API surface"
+CDD), plus the masking details in §E/§F. The masking *engine* (Flutter-side
 redaction — widgets, marker, resolver, redaction rendering, touch-drop, tests)
-is required identically in **both** end-states and depends on **neither** the
-config source nor the transport. It can be built now on app-provided
-`Config` flags + the programmatic APIs (privacy-on by default); the config
-source and transport are wired in later as two pluggable inputs. See §4.
+is unaffected by any of this: it was always pure Dart and can be built
+independently. See §4.
 
 ### A. Product / Strategy
 
@@ -145,28 +172,31 @@ source and transport are wired in later as two pluggable inputs. See §4.
 - **A3. Web?** Session replay is mobile-only here (Flutter web → browser
   agent). Confirm we're not expected to cover Flutter web.
 
-### B. Transport — **the biggest cross-team dependency**
+### B. Transport — **DECIDED: native-backed (2026-06-25)**
 
-We produce correct rrweb events in Dart; the open question is how they reach
-New Relic.
+We produce correct rrweb events in Dart; how they reach New Relic is now
+settled (see §2.5).
 
-- **B1. Will the native iOS/Android agents accept and upload
-  Flutter-produced rrweb blobs?** This is the pivotal question.
-  - **If yes** → add a public native API like `recordSessionReplayEvent(json,
-    timestamp)` that feeds the existing native uploader (gzip, batching,
-    offline storage, the `sessionreplay` endpoint, retry). Flutter just
-    forwards events. Reuses proven infra; **requires native-agent-team work**
-    (no such API exists today). Also lets Dart fully defer sampling to native.
-  - **If no** → build a **Flutter-side uploader** (gzip + endpoint + batching
-    + offline storage in Dart). Unblocks us alone, but duplicates native infra
-    **and** means Dart must also honor sampling/recording-mode itself.
-  - Our recommendation: **native bridge** (consistent with how every other
-    agent ships transport), with an optional interim Dart uploader if we need
-    to ship before the native API lands.
-- **B2. If a Dart uploader is needed:** what is the exact session-replay
-  **ingest endpoint + auth header** format? (Needed to build it.)
+- **B1. Will the native iOS/Android agents accept and upload Flutter-produced
+  rrweb blobs? — DECIDED: yes.** We will add a public native API like
+  `recordSessionReplayEvent(json, timestamp)` that feeds the existing native
+  uploader (gzip, batching, offline storage, the `sessionreplay` endpoint,
+  retry); Flutter just forwards events, and Dart fully defers sampling to
+  native. **Requires native-agent-team work** (no such API exists today) — now
+  in scope rather than hypothetical, and the subject of the "Native API
+  surface" CDD. The rejected alternative (a Flutter-side uploader that
+  duplicates native infra and replicates sampling) is recorded in §2.5.
+- **B2. ~~If a Dart uploader is needed~~ — moot on the native-backed path.**
+  The Dart-uploader fallback, and its open question of the exact session-replay
+  ingest endpoint + auth header, is only revisited if we ever need to ship
+  before the native API lands.
 
 ### C. Native-agent teams (iOS + Android)
+
+*Now committed work items on the chosen native-backed path (§2.5/§B1), not
+contingent explorations: **C2** is the transport/ingest API, **C1** the config
+bridge. We have repo access and will implement both; the remaining "decision"
+is API design, captured in the Native API surface CDD.*
 
 - **C1. Masking **config bridge****: a MethodChannel
   `getSessionReplayConfiguration` returning the resolved
@@ -193,11 +223,11 @@ New Relic.
 
 ### D. Recording mode & sampling ownership
 
-- **D1.** Recording mode (`off`/`error`/`full`) and sampling are **owned by
-  native** in our plan — Dart just consumes the resolved mode to decide
-  whether to run the capture loop. This only holds **if native uploads the
-  blobs (B1)**. If Flutter uploads its own, Dart must replicate sampling.
-  Confirm alongside B1.
+- **D1. CONFIRMED.** Recording mode (`off`/`error`/`full`) and sampling are
+  **owned by native** — Dart just consumes the resolved mode to decide whether
+  to run the capture loop. This holds because native uploads the blobs (B1
+  decided **yes**, §2.5); the "Flutter replicates sampling" branch is off the
+  table.
 
 ### E. Masking / privacy (detail in `SESSION_REPLAY_MASKING.md`)
 
@@ -311,11 +341,14 @@ to `main`.
 
 ---
 
-## 4. Suggested immediate path (pending the above)
+## 4. Suggested immediate path
 
 1. **Build the Dart masking engine now** (E1) — privacy-on by default, fully
    testable, no native dependency.
-2. **In parallel, open the native-team conversation** on B1/C1/C2 (transport
-   + config bridge) — the long-lead cross-team items.
+2. **In parallel, design + land the native API surface** (§B1/§C1/§C2): the
+   public config getter (iOS especially) and the `recordSessionReplayEvent`
+   ingest hook. This is the "Native API surface for Flutter Session Replay" CDD
+   and the long-lead cross-team work — now decided (native-backed, §2.5), so it
+   moves from *conversation* to *implementation*.
 3. **Defer** image/icon rasterization (G) and true scroll (H) until after
-   masking + a transport decision.
+   masking lands.

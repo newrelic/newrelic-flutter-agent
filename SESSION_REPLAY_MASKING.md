@@ -161,9 +161,10 @@ Each Flutter default deviation documented in code where it applies.
 
 ## Open questions (need product / design / native-team input)
 
-1. **Will the native agents upload Flutter-produced rrweb blobs?** If yes,
-   Dart fully defers sampling to native. If Flutter uploads its own blobs,
-   Dart must also honor sampling. (Ties into the transport decision.)
+1. **~~Will the native agents upload Flutter-produced rrweb blobs?~~ —
+   RESOLVED 2026-06-25: yes (native-backed).** Dart fully defers sampling to
+   native and *reads* the native-resolved masking config; it does not run its
+   own uploader or sampling. See `SESSION_REPLAY_DECISIONS.md` §2.5 / §B1.
 2. **Marker mechanism**: confirm the custom-RenderObject approach (recommended)
    vs an Element-walk side-map.
 3. **`nrKey`** should be a dedicated NR field, not Flutter's `Widget.key`
