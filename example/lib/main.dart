@@ -64,6 +64,13 @@ void main() {
     crashCollectorAddress: "",
     newEventSystemEnabled: true,
     fedRampEnabled: false,
+    // Session replay masking — demo config: baseline VISIBLE (custom mode, type
+    // globals off) so the selective NRMaskedRegion / NRBlock redaction below is
+    // easy to see in the viewer. Production defaults are privacy-on.
+    sessionReplayMaskingMode: SessionReplayMaskingMode.custom,
+    maskApplicationText: false,
+    maskUserInputText: false,
+    maskAllImages: false,
   );
 
   NewrelicMobile.instance.start(config, () {
@@ -392,6 +399,34 @@ class _SessionReplayDemoScreenState extends State<SessionReplayDemoScreen> {
               ],
             ),
           ),
+          // Privacy demo — baseline is visible; only the wrapped widgets are
+          // redacted, so the masking primitives are obvious in the viewer.
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Visible heading (not masked)',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 6),
+                // NRMaskedRegion → text renders as '*'×len, layout preserved.
+                const NRMaskedRegion(
+                  child: Text('Masked: card 4111 1111 1111 1111'),
+                ),
+                const SizedBox(height: 6),
+                // NRBlock → entire subtree becomes an opaque black box.
+                NRBlock(
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    color: Colors.teal.shade100,
+                    child: const Text('Blocked card — whole subtree hidden'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
           // Toggle — adds/removes a widget subtree (add/remove records).
           SwitchListTile(
             title: const Text('Show banner'),
