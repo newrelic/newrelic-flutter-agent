@@ -4,6 +4,7 @@
  */
 
 import 'package:newrelic_mobile/loglevel.dart';
+import 'package:newrelic_mobile/src/session_replay/masking/session_replay_masking_config.dart';
 
 class Config {
   final String accessToken;
@@ -26,6 +27,15 @@ class Config {
   final String crashCollectorAddress;
   final LogLevel logLevel;
 
+  // --- Session replay masking (startup hints for the Dart masking engine) ---
+  // Defaults are privacy-on and follow the cross-platform standard from
+  // SESSION_REPLAY_DECISIONS.md §F: custom mode, touches not masked.
+  final SessionReplayMaskingMode sessionReplayMaskingMode;
+  final bool maskApplicationText;
+  final bool maskUserInputText;
+  final bool maskAllImages;
+  final bool maskAllUserTouches;
+
   Config(
       {required this.accessToken,
       this.analyticsEventEnabled = true,
@@ -45,5 +55,10 @@ class Config {
       this.newEventSystemEnabled = false,
       this.collectorAddress = "",
       this.crashCollectorAddress = "",
-      this.logLevel = LogLevel.WARN});
+      this.logLevel = LogLevel.WARN,
+      this.sessionReplayMaskingMode = SessionReplayMaskingMode.custom,
+      this.maskApplicationText = true,
+      this.maskUserInputText = true,
+      this.maskAllImages = true,
+      this.maskAllUserTouches = false});
 }

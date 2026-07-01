@@ -2,57 +2,123 @@ import 'package:flutter/rendering.dart';
 
 import '../ir/ir_node.dart';
 import '../ir/ir_style.dart';
+import '../masking/mask_resolver.dart';
+import '../masking/privacy_context.dart';
+import '../masking/privacy_widgets.dart';
+import '../masking/session_replay_masking_config.dart';
 import 'node_id_registry.dart';
 import 'thingy/thingy_registry.dart';
 
 class RenderWalker {
   final ThingyRegistry registry;
   final NodeIdRegistry idRegistry;
+  final MaskResolver resolver;
 
-  RenderWalker({ThingyRegistry? registry, NodeIdRegistry? idRegistry})
-      : registry = registry ?? ThingyRegistry.defaults(),
-        idRegistry = idRegistry ?? NodeIdRegistry();
+  /// Global-coordinate bounds of nodes whose touches must be suppressed
+  /// (blocked subtrees + explicit touch-mask regions), collected during the
+  /// walk for the pointer handler to hit-test. Global sampling
+  /// (`maskAllUserTouches`) is handled directly in touch capture, not here, to
+  /// keep this list small.
+  final List<IRRect> touchBlockRects = <IRRect>[];
 
-  IRNode? walk(RenderObject root) => _walk(root);
+  RenderWalker({
+    ThingyRegistry? registry,
+    NodeIdRegistry? idRegistry,
+    MaskResolver? resolver,
+  })  : registry = registry ?? ThingyRegistry.defaults(),
+        idRegistry = idRegistry ?? NodeIdRegistry(),
+        // Fail-closed: with no resolver wired, everything is privacy-on.
+        resolver = resolver ??
+            const MaskResolver(SessionReplayMaskingConfig.privacyOnByDefault);
 
-  IRNode? _walk(RenderObject node) {
+  IRNode? walk(RenderObject root) => _walk(root, PrivacyContext.root);
+
+  IRNode? _walk(RenderObject node, PrivacyContext ctx) {
     if (node is RenderOffstage && node.offstage) return null;
 
-    final children = <IRNode>[];
-    if (_isNavigatorOverlay(node)) {
-      // Navigator's overlay stack — keep only the topmost entry. Avoids
-      // capturing previous routes still alive in the stack (e.g., kept on
-      // for Cupertino back-swipe parallax). Misses transparent-barrier
-      // overlays and snackbars layered above the top route; revisit when
-      // those cases appear.
-      RenderObject? topmost;
-      node.visitChildren((c) {
-        topmost = c;
-      });
-      if (topmost != null) {
-        final ir = _walk(topmost!);
-        if (ir != null) children.add(ir);
-      }
-    } else {
+    // Privacy marker: fold its flags into the context and treat it as a
+    // passthrough. We never allocate an IRNode for the marker itself — a
+    // RenderProxyBox shares its child's bounds, so emitting one would duplicate
+    // the child's box.
+    if (node is RenderNRPrivacy) {
+      final childCtx = ctx.push(
+        block: node.block,
+        mask: node.mask,
+        nrKey: node.nrKey,
+        maskApplicationText: node.maskApplicationText,
+        maskUserInputText: node.maskUserInputText,
+        maskAllImages: node.maskAllImages,
+        maskAllUserTouches: node.maskAllUserTouches,
+      );
+      final kids = <IRNode>[];
       node.visitChildren((child) {
-        final ir = _walk(child);
-        if (ir != null) children.add(ir);
+        final ir = _walk(child, childCtx);
+        if (ir != null) kids.add(ir);
       });
+      if (kids.isEmpty) return null;
+      if (kids.length == 1) return kids.first;
+      return IRNode(
+        type: 'passthrough',
+        renderType: node.runtimeType.toString(),
+        children: kids,
+        id: idRegistry.idFor(node),
+      );
     }
 
     final bounds = _boundsOf(node);
     final result = registry.classify(node);
+    final irType = bounds == null ? 'passthrough' : result.type;
+
+    // Resolve masking, fail-closed: any error masks (blocks if under a block).
+    MaskDecision decision;
+    try {
+      decision = resolver.resolve(
+        node: node,
+        irType: irType,
+        renderType: node.runtimeType.toString(),
+        ctx: ctx,
+      );
+    } catch (_) {
+      decision =
+          MaskDecision(masked: true, blocked: ctx.blocked, touchMasked: true);
+    }
+
+    // A blocked node is an opaque leaf — do not descend into it.
+    final children = <IRNode>[];
+    if (!decision.blocked) {
+      if (_isNavigatorOverlay(node)) {
+        // Navigator's overlay stack — keep only the topmost entry. Avoids
+        // capturing previous routes still alive in the stack (e.g., kept on
+        // for Cupertino back-swipe parallax). Misses transparent-barrier
+        // overlays and snackbars layered above the top route; revisit when
+        // those cases appear.
+        RenderObject? topmost;
+        node.visitChildren((c) {
+          topmost = c;
+        });
+        if (topmost != null) {
+          final ir = _walk(topmost!, ctx);
+          if (ir != null) children.add(ir);
+        }
+      } else {
+        node.visitChildren((child) {
+          final ir = _walk(child, ctx);
+          if (ir != null) children.add(ir);
+        });
+      }
+    }
 
     if (bounds == null && children.isEmpty) return null;
 
-    // Mirror the encoder's text-emit condition exactly (paragraph/icon with
-    // non-empty text) so a textId is allocated iff a text child is emitted —
-    // keeping "has a textId" <=> "has a text node" a stable invariant.
-    // 'editable' (TextField) is intentionally excluded: its text is user
-    // input, and emitting it is deferred until masking (maskUserInputText)
-    // exists, to avoid leaking input into snapshots.
+    // Allocate a textId iff a text child is emitted, based on the RAW text
+    // (never the masked string) so masking a node stays a pure text-content
+    // change in the diff, not an add/remove. 'editable' is included now that
+    // masking exists: input is masked to '*'×len by default, with real text
+    // emitted only when explicitly unmasked.
     final isTextBearing = bounds != null &&
-        (result.type == 'paragraph' || result.type == 'icon') &&
+        (result.type == 'paragraph' ||
+            result.type == 'icon' ||
+            result.type == 'editable') &&
         (result.text?.isNotEmpty ?? false);
 
     // Clipping render objects (scroll viewports, clip rects) must emit
@@ -60,13 +126,21 @@ class RenderWalker {
     // scrolled list over the app bar.
     final style = bounds == null
         ? IRStyle.empty
-        : (_clips(node) ? result.style.copyWith(overflow: 'hidden') : result.style);
+        : (_clips(node)
+            ? result.style.copyWith(overflow: 'hidden')
+            : result.style);
+
+    // Record touch-suppression rects for blocked subtrees + explicit
+    // touch-mask regions (the global flag is checked in touch capture).
+    if (bounds != null && (decision.blocked || (ctx.typeTouch ?? false))) {
+      touchBlockRects.add(bounds);
+    }
 
     // An id is allocated for every walked node, including passthroughs the
     // encoder later flattens away; the content id space is deliberately
     // sparse and traversal-ordered, not output-contiguous.
     return IRNode(
-      type: bounds == null ? 'passthrough' : result.type,
+      type: irType,
       renderType: node.runtimeType.toString(),
       bounds: bounds,
       text: result.text,
@@ -74,6 +148,8 @@ class RenderWalker {
       children: children,
       id: idRegistry.idFor(node),
       textId: isTextBearing ? idRegistry.textIdFor(node) : null,
+      masked: decision.masked,
+      blocked: decision.blocked,
     );
   }
 

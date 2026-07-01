@@ -19,6 +19,9 @@ import 'package:newrelic_mobile/version.dart';
 import 'package:stack_trace/stack_trace.dart';
 
 import '../metricunit.dart';
+import 'session_replay/masking/config_source.dart';
+import 'session_replay/masking/session_replay_local_config.dart';
+import 'session_replay/session_replay.dart';
 
 class NewrelicMobile {
   static final NewrelicMobile instance = NewrelicMobile._();
@@ -145,6 +148,15 @@ class NewrelicMobile {
 
     redirectDebugPrint();
     this.config = config;
+    // Install the Dart-side session-replay masking config from startup hints.
+    // (Programmatic add* lists are unioned in per-frame at capture time.)
+    SessionReplay.maskingConfig = SessionReplayConfigSource.fromHints(
+      mode: config.sessionReplayMaskingMode,
+      maskApplicationText: config.maskApplicationText,
+      maskUserInputText: config.maskUserInputText,
+      maskAllImages: config.maskAllImages,
+      maskAllUserTouches: config.maskAllUserTouches,
+    );
     if (config.httpInstrumentationEnabled) {
       HttpOverrides.global =
           NewRelicHttpOverrides(current: HttpOverrides.current);
@@ -228,6 +240,48 @@ class NewrelicMobile {
     final bool eventRecorded =
         await _channel.invokeMethod('recordCustomEvent', params);
     return eventRecorded;
+  }
+
+  // --- Session replay masking (programmatic) ---
+  // These populate the Dart-side masking lists immediately (consumed by the
+  // render-tree walker), and forward to native best-effort. The native
+  // handlers do not exist yet (the native-backed config/ingest bridge is a
+  // separate effort), so forwarding must never throw on an agent that lacks
+  // them — the Dart-side masking is already in effect either way.
+
+  Future<void> addSessionReplayMaskViewClass(String className) async {
+    SessionReplayLocalConfig.instance.addMaskClass(className);
+    await _forwardSessionReplayMasking(
+        'addSessionReplayMaskViewClass', {'className': className});
+  }
+
+  Future<void> addSessionReplayUnmaskViewClass(String className) async {
+    SessionReplayLocalConfig.instance.addUnmaskClass(className);
+    await _forwardSessionReplayMasking(
+        'addSessionReplayUnmaskViewClass', {'className': className});
+  }
+
+  Future<void> addSessionReplayMaskViewKey(String key) async {
+    SessionReplayLocalConfig.instance.addMaskKey(key);
+    await _forwardSessionReplayMasking(
+        'addSessionReplayMaskViewKey', {'key': key});
+  }
+
+  Future<void> addSessionReplayUnmaskViewKey(String key) async {
+    SessionReplayLocalConfig.instance.addUnmaskKey(key);
+    await _forwardSessionReplayMasking(
+        'addSessionReplayUnmaskViewKey', {'key': key});
+  }
+
+  Future<void> _forwardSessionReplayMasking(
+      String method, Map<String, dynamic> params) async {
+    try {
+      await _channel.invokeMethod(method, params);
+    } on MissingPluginException {
+      // Native handler not present yet — Dart-side masking already applied.
+    } on PlatformException {
+      // Native rejected/unknown — ignore; Dart-side masking already applied.
+    }
   }
 
   Future<String> startInteraction(String actionName) async {

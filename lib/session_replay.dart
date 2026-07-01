@@ -9,3 +9,5 @@ export 'src/session_replay/capture/node_id_registry.dart';
 export 'src/session_replay/capture/thingy/thingy.dart';
 export 'src/session_replay/capture/thingy/thingy_registry.dart';
 export 'src/session_replay/rrweb/mutation_records.dart';
+export 'src/session_replay/masking/privacy_widgets.dart';
+export 'src/session_replay/masking/session_replay_masking_config.dart';

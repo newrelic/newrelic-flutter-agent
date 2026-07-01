@@ -57,6 +57,12 @@ class NewrelicMobile {
     // No-op on web
   }
 
+  // Session replay is not supported on web; masking APIs are no-ops.
+  Future<void> addSessionReplayMaskViewClass(String className) async {}
+  Future<void> addSessionReplayUnmaskViewClass(String className) async {}
+  Future<void> addSessionReplayMaskViewKey(String key) async {}
+  Future<void> addSessionReplayUnmaskViewKey(String key) async {}
+
   Future<void> startAgent(Config config) async {
     this.config = config;
     // No-op on web

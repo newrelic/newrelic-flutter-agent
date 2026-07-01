@@ -1,6 +1,9 @@
 import 'package:flutter/widgets.dart';
 
 import '../ir/ir_node.dart';
+import '../masking/config_source.dart';
+import '../masking/mask_resolver.dart';
+import '../masking/session_replay_masking_config.dart';
 import '../rrweb/emitted_tree.dart';
 import '../rrweb/event.dart';
 import '../rrweb/full_snapshot_builder.dart';
@@ -26,8 +29,18 @@ class FrameProcessor {
   /// node count, emit a FullSnapshot instead.
   final double fullSnapshotOpRatio;
 
+  /// Resolved base masking config applied while walking. Defaults privacy-on.
+  /// The programmatic `add*` lists are unioned in per-frame via
+  /// [SessionReplayConfigSource.effective].
+  final SessionReplayMaskingConfig maskingConfig;
+
   EmittedTree? _last;
   Size? _lastViewport;
+  List<IRRect> _touchBlockRects = const [];
+
+  /// Global-coordinate rects (blocked / touch-masked regions) from the last
+  /// captured frame, for the touch handler to hit-test.
+  List<IRRect> get touchBlockRects => _touchBlockRects;
 
   /// Persistent across frames — owned here so callers cannot accidentally pass
   /// a fresh per-frame registry (which would make every node look new every
@@ -35,7 +48,12 @@ class FrameProcessor {
   NodeIdRegistry _registry = NodeIdRegistry();
   NodeIdRegistry get idRegistry => _registry;
 
-  FrameProcessor({this.href = 'flutter://app', this.fullSnapshotOpRatio = 0.5});
+  FrameProcessor({
+    this.href = 'flutter://app',
+    this.fullSnapshotOpRatio = 0.5,
+    SessionReplayMaskingConfig maskingConfig =
+        SessionReplayMaskingConfig.privacyOnByDefault,
+  }) : maskingConfig = maskingConfig;
 
   /// Captures the live frame through the owned persistent registry and
   /// processes it. This is the intended driver — it makes the stable-id
@@ -43,8 +61,14 @@ class FrameProcessor {
   List<RrwebEvent> processCurrentFrame({required int timestamp}) {
     final root = WidgetsBinding.instance.rootElement?.renderObject;
     if (root == null) return const [];
-    final ir = RenderWalker(idRegistry: _registry).walk(root);
+    final walker = RenderWalker(
+      idRegistry: _registry,
+      resolver: MaskResolver(
+          SessionReplayConfigSource.effective(maskingConfig)),
+    );
+    final ir = walker.walk(root);
     if (ir == null) return const [];
+    _touchBlockRects = walker.touchBlockRects;
     return processFrame(ir, timestamp: timestamp);
   }
 
@@ -97,6 +121,7 @@ class FrameProcessor {
   void reset() {
     _last = null;
     _lastViewport = null;
+    _touchBlockRects = const [];
     _registry = NodeIdRegistry();
   }
 

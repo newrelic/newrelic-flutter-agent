@@ -30,6 +30,17 @@ class IRNode {
   /// Stable id for the synthetic text child emitted for paragraph/icon nodes.
   int? textId;
 
+  /// Whether this node's content is redacted in the emitted rrweb (text →
+  /// `'*'×len`, image → grey box). Set by the walker from the [MaskResolver].
+  /// The raw [text] is retained in the IR (which never leaves the device) and
+  /// redaction is applied by the encoder. Mutable so tests can toggle it.
+  bool masked;
+
+  /// Whether this node is an opaque block: emitted as a childless leaf with no
+  /// content and no descendants. The walker also prunes the subtree, so a
+  /// blocked node has no [children].
+  bool blocked;
+
   IRNode({
     required this.type,
     required this.renderType,
@@ -39,6 +50,8 @@ class IRNode {
     this.children = const [],
     this.id = 0,
     this.textId,
+    this.masked = false,
+    this.blocked = false,
   });
 
   String toIndentedString([int depth = 0]) {
@@ -46,8 +59,10 @@ class IRNode {
     final boundsStr = bounds == null ? 'no-bounds' : bounds!.toCompact();
     final textStr = text != null ? ' text="${_truncate(text!, 60)}"' : '';
     final styleStr = style.isEmpty ? '' : ' style="${style.toCss()}"';
+    final maskStr = blocked ? ' BLOCKED' : (masked ? ' MASKED' : '');
     final buf = StringBuffer()
-      ..writeln('$pad<$type $boundsStr render=$renderType$textStr$styleStr>');
+      ..writeln(
+          '$pad<$type $boundsStr render=$renderType$textStr$styleStr$maskStr>');
     for (final child in children) {
       buf.write(child.toIndentedString(depth + 1));
     }

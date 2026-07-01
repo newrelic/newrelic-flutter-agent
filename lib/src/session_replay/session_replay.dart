@@ -8,6 +8,9 @@ import 'capture/frame_processor.dart';
 import 'capture/node_id_registry.dart';
 import 'capture/render_walker.dart';
 import 'ir/ir_node.dart';
+import 'masking/config_source.dart';
+import 'masking/mask_resolver.dart';
+import 'masking/session_replay_masking_config.dart';
 import 'perf/frame_timings.dart';
 import 'rrweb/event.dart';
 import 'rrweb/full_snapshot_builder.dart';
@@ -17,10 +20,26 @@ class SessionReplay {
   static Timer? _liveTimer;
   static FrameProcessor? _frameProcessor;
 
-  static IRNode? captureCurrentFrame({NodeIdRegistry? idRegistry}) {
+  static SessionReplayMaskingConfig _config =
+      SessionReplayMaskingConfig.privacyOnByDefault;
+
+  /// The masking config the capture path uses when none is passed explicitly.
+  /// The config-source seam (and later the native bridge) installs the resolved
+  /// config here; defaults privacy-on.
+  static SessionReplayMaskingConfig get maskingConfig => _config;
+  static set maskingConfig(SessionReplayMaskingConfig c) => _config = c;
+
+  static IRNode? captureCurrentFrame({
+    NodeIdRegistry? idRegistry,
+    SessionReplayMaskingConfig? maskingConfig,
+  }) {
     final root = WidgetsBinding.instance.rootElement?.renderObject;
     if (root == null) return null;
-    return RenderWalker(idRegistry: idRegistry).walk(root);
+    return RenderWalker(
+      idRegistry: idRegistry,
+      resolver: MaskResolver(
+          SessionReplayConfigSource.effective(maskingConfig ?? _config)),
+    ).walk(root);
   }
 
   static FullSnapshotEvent? buildFullSnapshot({NodeIdRegistry? idRegistry}) {
@@ -91,7 +110,7 @@ class SessionReplay {
     String href = 'flutter://app',
   }) {
     stopSessionReplay();
-    final fp = FrameProcessor(href: href);
+    final fp = FrameProcessor(href: href, maskingConfig: _config);
     _frameProcessor = fp;
     void tick() {
       if (_frameProcessor != fp) return; // stopped/replaced
@@ -127,6 +146,11 @@ class SessionReplay {
         type = MouseInteractions.touchCancel;
       }
       if (type == null) return;
+      // Drop touches that are globally suppressed, or that land over a
+      // masked/blocked region from the latest captured frame.
+      if (_config.maskAllUserTouches) return;
+      final fp = _frameProcessor;
+      if (fp != null && _pointInAny(event.position, fp.touchBlockRects)) return;
       onEvent(IncrementalSnapshotEvent.mouseInteraction(
         timestamp: DateTime.now().millisecondsSinceEpoch,
         type: type,
@@ -137,6 +161,18 @@ class SessionReplay {
 
     _touchHandler = handler;
     GestureBinding.instance.pointerRouter.addGlobalRoute(handler);
+  }
+
+  static bool _pointInAny(Offset p, List<IRRect> rects) {
+    for (final r in rects) {
+      if (p.dx >= r.x &&
+          p.dx <= r.x + r.width &&
+          p.dy >= r.y &&
+          p.dy <= r.y + r.height) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static void stopTouchCapture() {

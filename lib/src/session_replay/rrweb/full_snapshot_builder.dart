@@ -63,12 +63,49 @@ class FullSnapshotBuilder {
             ir.bounds!.width,
             ir.bounds!.height,
           );
+
+    // Blocked: an opaque childless leaf (black box). A distinct 'nr-block'
+    // class means a block<->unblock flip changes the class, driving a
+    // forceReplace in the diff rather than an invalid attributes-only patch
+    // over a changed child set. No text child, no descendants (the walker
+    // already pruned them).
+    if (ir.blocked) {
+      tree.byId[ir.id] = EmittedNode.element(
+        id: ir.id,
+        tagName: 'div',
+        attributes: <String, String>{
+          'style': _positionStyle(localBounds) + 'background-color:#000000;',
+          'data-render': ir.renderType,
+          'class': 'nr-block',
+          'data-nr-masked': 'block',
+        },
+        childIds: <int>[],
+      );
+      tree.parentOf[ir.id] = parentEmittedId;
+      parentChildIds.add(ir.id);
+      return;
+    }
+
     final attrs = <String, String>{
       'style': _positionStyle(localBounds) + ir.style.toCss(),
       'data-render': ir.renderType,
     };
-    if (ir.type == 'paragraph') attrs['class'] = 'nr-text';
+    if (ir.type == 'paragraph' || ir.type == 'editable') {
+      attrs['class'] = 'nr-text';
+    }
     if (ir.type == 'icon') attrs['class'] = 'nr-icon';
+    if (ir.type == 'image') {
+      // Masked images paint a grey box (no pixels are carried today anyway).
+      // The attribute is emitted even when unmasked (empty value) so a
+      // mask<->unmask flip is a deterministic value change, not an attribute
+      // removal a merge-only player might ignore.
+      if (ir.masked) {
+        attrs['style'] = attrs['style']! + 'background:#CCCCCC;';
+        attrs['data-nr-masked'] = 'image';
+      } else {
+        attrs['data-nr-masked'] = '';
+      }
+    }
 
     final childIds = <int>[];
     tree.byId[ir.id] = EmittedNode.element(
@@ -80,7 +117,9 @@ class FullSnapshotBuilder {
     tree.parentOf[ir.id] = parentEmittedId;
     parentChildIds.add(ir.id);
 
-    final hasText = (ir.type == 'paragraph' || ir.type == 'icon') &&
+    final hasText = (ir.type == 'paragraph' ||
+            ir.type == 'icon' ||
+            ir.type == 'editable') &&
         ir.text != null &&
         ir.text!.isNotEmpty;
     if (hasText) {
@@ -91,8 +130,11 @@ class FullSnapshotBuilder {
           'text-bearing node (${ir.renderType}) reached encoder without a textId');
       final tid = ir.textId;
       if (tid != null) {
-        tree.byId[tid] =
-            EmittedNode.text(id: tid, textContent: ir.text!);
+        // Redact when masked, preserving visual length (rune count, not code
+        // units). The div keeps its real font/color CSS; no data-nr-masked on
+        // the text node itself.
+        final content = ir.masked ? ('*' * ir.text!.runes.length) : ir.text!;
+        tree.byId[tid] = EmittedNode.text(id: tid, textContent: content);
         tree.parentOf[tid] = ir.id;
         childIds.add(tid); // text child first
       }

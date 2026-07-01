@@ -189,6 +189,26 @@ IRNode _img(int id, {int v = 0}) => IRNode(
       id: id,
     );
 
+IRNode _paraMasked(int id, int textId, String text, {int v = 0}) {
+  final n = _para(id, textId, text, v: v);
+  n.masked = true;
+  return n;
+}
+
+IRNode _imgMasked(int id, {int v = 0}) {
+  final n = _img(id, v: v);
+  n.masked = true;
+  return n;
+}
+
+// A blocked node is an opaque leaf (the walker prunes its children), so it is
+// built childless to mirror real capture.
+IRNode _boxBlocked(int id, {int v = 0}) {
+  final n = _box(id, v: v);
+  n.blocked = true;
+  return n;
+}
+
 IRNode _passthrough(List<IRNode> children) =>
     IRNode(type: 'passthrough', renderType: 'RenderView', children: children);
 
@@ -466,6 +486,81 @@ void main() {
     });
   });
 
+  group('masking mutations', () {
+    test('text unmasked -> masked is a single TextRecord of stars', () {
+      final mut = _expectInvariant(
+        _screen([_para(101, 201, 'hello')]),
+        _screen([_paraMasked(101, 201, 'hello')]),
+      );
+      expect(mut!.texts.single.id, 201);
+      expect(mut.texts.single.value, '*****');
+      expect(mut.adds, isEmpty);
+      expect(mut.removes, isEmpty);
+      expect(mut.attributes, isEmpty);
+    });
+
+    test('text masked -> unmasked restores the real content', () {
+      final mut = _expectInvariant(
+        _screen([_paraMasked(101, 201, 'hello')]),
+        _screen([_para(101, 201, 'hello')]),
+      );
+      expect(mut!.texts.single.value, 'hello');
+      expect(mut.adds, isEmpty);
+      expect(mut.removes, isEmpty);
+    });
+
+    test('image unmasked -> masked is a single AttributeRecord, tag stays img',
+        () {
+      final mut = _expectInvariant(
+        _screen([_img(101)]),
+        _screen([_imgMasked(101)]),
+      );
+      expect(mut!.attributes.single.id, 101);
+      expect(mut.adds, isEmpty, reason: 'same img tag => no forceReplace');
+      expect(mut.removes, isEmpty);
+      expect(mut.attributes.single.attributes['data-nr-masked'], 'image');
+    });
+
+    test('box -> blocked forces a replace (class + childset change)', () {
+      final mut = _expectInvariant(
+        _screen([
+          _box(101, children: [_box(110)]),
+        ]),
+        _screen([_boxBlocked(101)]),
+      );
+      expect(mut!.removes.any((r) => r.id == 101), isTrue);
+      expect(mut.adds.any((a) => a.node.toJson()['id'] == 101), isTrue);
+    });
+
+    test('same-length text change under mask produces no diff', () {
+      final mut = _expectInvariant(
+        _screen([_paraMasked(101, 201, 'AAAA')]),
+        _screen([_paraMasked(101, 201, 'BBBB')]),
+      );
+      expect(mut, isNull, reason: 'both mask to **** — identical emitted text');
+    });
+
+    test('multi-frame: show -> mask -> unmask', () {
+      _expectChain([
+        _screen([_para(101, 201, 'secret')]),
+        _screen([_paraMasked(101, 201, 'secret')]),
+        _screen([_para(101, 201, 'secret')]),
+      ]);
+    });
+
+    test('multi-frame: unblocked -> blocked -> unblocked', () {
+      _expectChain([
+        _screen([
+          _box(101, children: [_box(110)]),
+        ]),
+        _screen([_boxBlocked(101)]),
+        _screen([
+          _box(101, children: [_box(110)]),
+        ]),
+      ]);
+    });
+  });
+
   group('fuzzer', () {
     test('apply-invariant holds over many random stable-id-preserving edits',
         () {
@@ -490,6 +585,8 @@ class _FuzzNode {
   String type; // 'box' | 'para' | 'pass'
   String text;
   int v = 0;
+  bool masked = false;
+  bool blocked = false;
   List<_FuzzNode> children;
   _FuzzNode(this.id, this.textId, this.type, this.text, this.children);
 }
@@ -555,7 +652,7 @@ class _FuzzGen {
   void _oneEdit(_FuzzNode root) {
     final all = <MapEntry<_FuzzNode, _FuzzNode>>[];
     _collect(root, null, all);
-    final pick = rnd.nextInt(8);
+    final pick = rnd.nextInt(10);
     switch (pick) {
       case 0: // attribute change
         (all.isEmpty ? root : all[rnd.nextInt(all.length)].key).v++;
@@ -614,6 +711,20 @@ class _FuzzGen {
           n.type = n.type == 'box' ? 'para' : 'box';
         }
         break;
+      case 8: // toggle masked on a paragraph
+        final ps = all.map((e) => e.key).where((n) => n.type == 'para').toList();
+        if (ps.isNotEmpty) {
+          final p = ps[rnd.nextInt(ps.length)];
+          p.masked = !p.masked;
+        }
+        break;
+      case 9: // toggle blocked on a box
+        final bs = all.map((e) => e.key).where((n) => n.type == 'box').toList();
+        if (bs.isNotEmpty) {
+          final b = bs[rnd.nextInt(bs.length)];
+          b.blocked = !b.blocked;
+        }
+        break;
     }
   }
 
@@ -633,17 +744,20 @@ class _FuzzGen {
           id: n.id,
           textId: n.textId ?? (n.id + 100000),
           text: n.text,
+          masked: n.masked,
           style: IRStyle(backgroundColor: 'rgb(${n.v},0,0)'),
           children: kids,
         );
       default:
+        // A blocked box is an opaque leaf: prune children to mirror the walker.
         return IRNode(
           type: 'box',
           renderType: 'RenderBox',
           bounds: _r(n.id, n.v),
           id: n.id,
+          blocked: n.blocked,
           style: IRStyle(backgroundColor: 'rgb(${n.v},0,0)'),
-          children: kids,
+          children: n.blocked ? const [] : kids,
         );
     }
   }

@@ -47,13 +47,17 @@ void main() {
 
     await tester.pumpWidget(_ltr(const Text('count: 1')));
     final first = fp.processFrame(
-        SessionReplay.captureCurrentFrame(idRegistry: reg)!,
+        SessionReplay.captureCurrentFrame(
+            idRegistry: reg,
+            maskingConfig: SessionReplayMaskingConfig.unmasked)!,
         timestamp: 1);
     expect(first.length, 2); // Meta + Full
 
     await tester.pumpWidget(_ltr(const Text('count: 2')));
     final second = fp.processFrame(
-        SessionReplay.captureCurrentFrame(idRegistry: reg)!,
+        SessionReplay.captureCurrentFrame(
+            idRegistry: reg,
+            maskingConfig: SessionReplayMaskingConfig.unmasked)!,
         timestamp: 2);
 
     expect(second.length, 1);
@@ -96,7 +100,8 @@ void main() {
   testWidgets('processCurrentFrame uses the owned registry => stable ids',
       (tester) async {
     await tester.pumpWidget(_ltr(const Text('a')));
-    final fp = FrameProcessor();
+    final fp = FrameProcessor(
+        maskingConfig: SessionReplayMaskingConfig.unmasked);
     final first = fp.processCurrentFrame(timestamp: 1);
     expect(first.length, 2); // Meta + FullSnapshot
 
