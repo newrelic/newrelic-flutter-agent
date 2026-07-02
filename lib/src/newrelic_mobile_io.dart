@@ -173,10 +173,15 @@ class NewrelicMobile {
   }
 
   /// Polls the native agent for the resolved session-replay configuration until
-  /// it reports a recording mode (which only happens after `/connect`), then
-  /// installs the native masking config and starts capture. Stays off if the
-  /// native agent lacks the getter (older agent / Android not yet wired) or if
-  /// session replay never becomes enabled within the polling window.
+  /// it reports `full` recording mode (which only happens after `/connect`),
+  /// then installs the native masking config and starts capture. Stays off if
+  /// the native agent lacks the getter (older agent / Android not yet wired) or
+  /// if the session never reaches full mode within the polling window.
+  ///
+  /// Flutter session replay is **full-mode only** for now: `error` mode buffers
+  /// frames until an error and uploads only then, which we don't yet implement
+  /// for Flutter-forwarded events (see SESSION_REPLAY_NATIVE_ROADMAP.md, Option
+  /// B). So `error`/`off` do not start capture.
   Future<void> _initSessionReplayFromNativeConfig() async {
     const maxAttempts = 30; // ~30s: enough for /connect to land the SR config
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
@@ -191,7 +196,7 @@ class NewrelicMobile {
         cfg = null; // transient — retry
       }
       final mode = (cfg?['recordingMode'] as String?) ?? 'off';
-      if (mode != 'off') {
+      if (mode == 'full') {
         SessionReplay.maskingConfig = SessionReplayConfigSource.fromNative(cfg!);
         _startSessionReplayCapture();
         return;
