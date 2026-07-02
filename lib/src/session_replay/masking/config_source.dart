@@ -32,6 +32,34 @@ class SessionReplayConfigSource {
         maskAllUserTouches: maskAllUserTouches,
       );
 
+  /// Builds the base config from the native agent's resolved session-replay
+  /// configuration dictionary (the `getSessionReplayConfiguration` bridge).
+  /// Maps the native `mode` string (`"default"` → privacy-by-default, else
+  /// `custom`), the four mask booleans, and the server-resolved
+  /// masked/unmasked class + key lists. Missing fields fail closed (masked).
+  static SessionReplayMaskingConfig fromNative(Map<dynamic, dynamic> dict) {
+    final modeStr = (dict['mode'] as String?)?.toLowerCase();
+    final mode = modeStr == 'default'
+        ? SessionReplayMaskingMode.default_
+        : SessionReplayMaskingMode.custom;
+    Set<String> strSet(String key) {
+      final v = dict[key];
+      return v is List ? v.map((e) => e.toString()).toSet() : const <String>{};
+    }
+
+    return SessionReplayMaskingConfig(
+      mode: mode,
+      maskApplicationText: dict['maskApplicationText'] as bool? ?? true,
+      maskUserInputText: dict['maskUserInputText'] as bool? ?? true,
+      maskAllImages: dict['maskAllImages'] as bool? ?? true,
+      maskAllUserTouches: dict['maskAllUserTouches'] as bool? ?? false,
+      maskedClasses: strSet('maskedClasses'),
+      unmaskedClasses: strSet('unmaskedClasses'),
+      maskedKeys: strSet('maskedKeys'),
+      unmaskedKeys: strSet('unmaskedKeys'),
+    );
+  }
+
   static SessionReplayMaskingConfig effective(SessionReplayMaskingConfig base) {
     final local = SessionReplayLocalConfig.instance;
     if (local.maskedClasses.isEmpty &&

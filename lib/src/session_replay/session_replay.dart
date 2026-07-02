@@ -124,6 +124,12 @@ class SessionReplay {
       tick();
       _liveTimer = Timer.periodic(interval, (_) => tick());
     });
+    // Guarantee the first snapshot even when capture starts on a static screen
+    // (no frame pending) — addPostFrameCallback only runs on the next frame and
+    // does not itself schedule one. This matters when capture is gated to start
+    // after /connect resolves the recording mode (Phase B), which can land on
+    // an idle frame.
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   static void stopSessionReplay() {

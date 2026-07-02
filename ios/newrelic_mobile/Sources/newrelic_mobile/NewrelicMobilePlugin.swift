@@ -120,6 +120,11 @@ public class NewrelicMobilePlugin: NSObject, FlutterPlugin {
                                andCollectorAddress: collectorAddress ?? "mobile-collector.newrelic.com",
                                andCrashCollectorAddress: crashCollectorAddress ?? "mobile-crash.newrelic.com")
             }
+            // Flutter renders into a single opaque FlutterView, so the native
+            // agent's own session-replay capture would only record blank frames.
+            // Flutter forwards its own rrweb via recordSessionReplayEvents, so
+            // suppress native capture (ingest-only). Set early, before /connect.
+            NewRelic.setSessionReplayExternalCaptureSource(true)
             NewRelic.setAttribute("DartVersion", value:dartVersion!)
             
             result("Agent Started")
@@ -295,6 +300,11 @@ public class NewrelicMobilePlugin: NSObject, FlutterPlugin {
 
             NewRelic.crashNow(name)
             result("Crash triggered")
+        case "recordSessionReplayEvents":
+            let eventsJSON = args?["eventsJSON"] as? String ?? ""
+            result(NewRelic.recordSessionReplayEvents(eventsJSON))
+        case "getSessionReplayConfiguration":
+            result(NewRelic.sessionReplayConfiguration())
         default:
             result(FlutterMethodNotImplemented)
             

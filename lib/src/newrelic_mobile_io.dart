@@ -4,6 +4,7 @@
  */
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' show HttpOverrides, Platform;
 
 import 'package:flutter/foundation.dart';
@@ -21,6 +22,7 @@ import 'package:stack_trace/stack_trace.dart';
 import '../metricunit.dart';
 import 'session_replay/masking/config_source.dart';
 import 'session_replay/masking/session_replay_local_config.dart';
+import 'session_replay/rrweb/event.dart';
 import 'session_replay/session_replay.dart';
 
 class NewrelicMobile {
@@ -162,6 +164,41 @@ class NewrelicMobile {
           NewRelicHttpOverrides(current: HttpOverrides.current);
     }
     await _channel.invokeMethod('startAgent', params);
+
+    // Session replay: resolve the native recording mode (which requires the
+    // /connect config) and start capture only once it is not "off", installing
+    // the native-resolved masking config. Fire-and-forget; fail-closed until
+    // the mode resolves so nothing is captured before /connect.
+    unawaited(_initSessionReplayFromNativeConfig());
+  }
+
+  /// Polls the native agent for the resolved session-replay configuration until
+  /// it reports a recording mode (which only happens after `/connect`), then
+  /// installs the native masking config and starts capture. Stays off if the
+  /// native agent lacks the getter (older agent / Android not yet wired) or if
+  /// session replay never becomes enabled within the polling window.
+  Future<void> _initSessionReplayFromNativeConfig() async {
+    const maxAttempts = 30; // ~30s: enough for /connect to land the SR config
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      Map<dynamic, dynamic>? cfg;
+      try {
+        final dynamic r =
+            await _channel.invokeMethod('getSessionReplayConfiguration');
+        cfg = r is Map ? r : null;
+      } on MissingPluginException {
+        return; // native agent has no getter — stay fail-closed, stop polling
+      } on PlatformException {
+        cfg = null; // transient — retry
+      }
+      final mode = (cfg?['recordingMode'] as String?) ?? 'off';
+      debugPrint('[NR-SR-TEST] cfg attempt=$attempt mode=$mode cfg=$cfg'); // TEMP
+      if (mode != 'off') {
+        SessionReplay.maskingConfig = SessionReplayConfigSource.fromNative(cfg!);
+        _startSessionReplayCapture();
+        return;
+      }
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
   }
 
   Future<bool?> setUserId(String userId) async {
@@ -282,6 +319,60 @@ class NewrelicMobile {
     } on PlatformException {
       // Native rejected/unknown — ignore; Dart-side masking already applied.
     }
+  }
+
+  // --- Session replay transport ---
+  // Batches rrweb events from the capture loop and forwards them to the native
+  // uploader via `recordSessionReplayEvents`. Fire-and-forget so the UI isolate
+  // is never blocked; batched under the native ~1MB compressed cap.
+  final List<Map<String, dynamic>> _srBatch = <Map<String, dynamic>>[];
+  int _srBatchBytes = 0;
+  static const int _srMaxBatchBytes = 600 * 1024; // conservative pre-gzip cap
+  Timer? _srFlushTimer;
+
+  /// Capture sink: enqueue one rrweb event, flushing first if the batch would
+  /// exceed the size cap. Wire as the `onEvent` of `SessionReplay.startSessionReplay`.
+  void enqueueSessionReplayEvent(RrwebEvent event) {
+    final Map<String, dynamic> json = event.toJson();
+    final int approxBytes = jsonEncode(json).length;
+    if (_srBatch.isNotEmpty && _srBatchBytes + approxBytes > _srMaxBatchBytes) {
+      _flushSessionReplayBatch();
+    }
+    _srBatch.add(json);
+    _srBatchBytes += approxBytes;
+  }
+
+  void _flushSessionReplayBatch() {
+    if (_srBatch.isEmpty) return;
+    final String payload = jsonEncode(_srBatch);
+    _srBatch.clear();
+    _srBatchBytes = 0;
+    unawaited(_recordSessionReplayEvents(payload));
+  }
+
+  Future<void> _recordSessionReplayEvents(String eventsJSON) async {
+    try {
+      final r = await _channel
+          .invokeMethod('recordSessionReplayEvents', {'eventsJSON': eventsJSON});
+      debugPrint(
+          '[NR-SR-TEST] recordSessionReplayEvents accepted=$r bytes=${eventsJSON.length}'); // TEMP: remove before commit
+    } on MissingPluginException {
+      debugPrint('[NR-SR-TEST] recordSessionReplayEvents MissingPluginException'); // TEMP
+    } on PlatformException catch (e) {
+      debugPrint('[NR-SR-TEST] recordSessionReplayEvents PlatformException ${e.code}'); // TEMP
+    }
+  }
+
+  /// Starts Dart-side session-replay capture, forwarding events to the native
+  /// uploader. Phase B gates this on the native-resolved recording mode (via
+  /// [getSessionReplayConfiguration]); until then it starts whenever the agent
+  /// is up.
+  void _startSessionReplayCapture() {
+    SessionReplay.startSessionReplay(onEvent: enqueueSessionReplayEvent);
+    SessionReplay.startTouchCapture(onEvent: enqueueSessionReplayEvent);
+    _srFlushTimer?.cancel();
+    _srFlushTimer = Timer.periodic(
+        const Duration(seconds: 1), (_) => _flushSessionReplayBatch());
   }
 
   Future<String> startInteraction(String actionName) async {
