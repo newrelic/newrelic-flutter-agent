@@ -191,7 +191,6 @@ class NewrelicMobile {
         cfg = null; // transient — retry
       }
       final mode = (cfg?['recordingMode'] as String?) ?? 'off';
-      debugPrint('[NR-SR-TEST] cfg attempt=$attempt mode=$mode cfg=$cfg'); // TEMP
       if (mode != 'off') {
         SessionReplay.maskingConfig = SessionReplayConfigSource.fromNative(cfg!);
         _startSessionReplayCapture();
@@ -352,14 +351,12 @@ class NewrelicMobile {
 
   Future<void> _recordSessionReplayEvents(String eventsJSON) async {
     try {
-      final r = await _channel
+      await _channel
           .invokeMethod('recordSessionReplayEvents', {'eventsJSON': eventsJSON});
-      debugPrint(
-          '[NR-SR-TEST] recordSessionReplayEvents accepted=$r bytes=${eventsJSON.length}'); // TEMP: remove before commit
     } on MissingPluginException {
-      debugPrint('[NR-SR-TEST] recordSessionReplayEvents MissingPluginException'); // TEMP
-    } on PlatformException catch (e) {
-      debugPrint('[NR-SR-TEST] recordSessionReplayEvents PlatformException ${e.code}'); // TEMP
+      // Older native agent without the ingest handler — no-op.
+    } on PlatformException {
+      // Transient bridge error — drop this batch rather than block the UI.
     }
   }
 
