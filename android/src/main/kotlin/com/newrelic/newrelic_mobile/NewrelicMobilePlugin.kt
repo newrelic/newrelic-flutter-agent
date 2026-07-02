@@ -10,10 +10,13 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.NonNull
+import com.newrelic.agent.android.AgentConfiguration
 import com.newrelic.agent.android.ApplicationFramework
 import com.newrelic.agent.android.FeatureFlag
 import com.newrelic.agent.android.HttpHeaders
 import com.newrelic.agent.android.NewRelic
+import com.newrelic.agent.android.sessionReplay.SessionReplayMode
+import com.newrelic.agent.android.sessionReplay.SessionReplayModeManager
 import com.newrelic.agent.android.logging.AgentLog
 import com.newrelic.agent.android.logging.LogLevel
 import com.newrelic.agent.android.metric.MetricUnit
@@ -114,6 +117,12 @@ class NewrelicMobilePlugin : FlutterPlugin, MethodCallHandler {
                 } else {
                     NewRelic.disableFeature(FeatureFlag.OfflineStorage)
                 }
+
+                // Flutter renders into a single opaque view, so the native agent's own
+                // session-replay capture would only record blank frames. Flutter forwards
+                // its own rrweb via recordSessionReplayEvents; suppress native capture.
+                // Set before start() so native capture never initializes.
+                NewRelic.setSessionReplayExternalCaptureSource(true)
 
                 val useDefaultCollectorAddress =
                     call.argument<String>("collectorAddress") == null ||
@@ -439,10 +448,60 @@ class NewrelicMobilePlugin : FlutterPlugin, MethodCallHandler {
                 result.success("Crash Recorded")
             }
 
+            "recordSessionReplayEvents" -> {
+                val eventsJSON: String? = call.argument("eventsJSON")
+                result.success(NewRelic.recordSessionReplayEvents(eventsJSON ?: ""))
+            }
+
+            "getSessionReplayConfiguration" -> {
+                result.success(buildSessionReplayConfiguration())
+            }
+
             else -> {
                 result.notImplemented()
             }
         }
+
+    /**
+     * Builds the resolved session-replay configuration map the Dart side consumes
+     * (see config_source.dart `fromNative`). recordingMode is gated on `enabled`
+     * first, then the effective mode from SessionReplayModeManager (off/error/full).
+     * Fail-closed to {enabled=false, recordingMode="off"} pre-/connect or on error.
+     */
+    private fun buildSessionReplayConfiguration(): Map<String, Any> {
+        return try {
+            val config = AgentConfiguration.getInstance().sessionReplayConfiguration
+            val modeManager = SessionReplayModeManager.getInstance()
+            val recordingMode = when {
+                config == null || !config.isEnabled -> "off"
+                modeManager == null -> "off"
+                else -> when (modeManager.currentMode) {
+                    SessionReplayMode.FULL -> "full"
+                    SessionReplayMode.ERROR -> "error"
+                    else -> "off"
+                }
+            }
+            val modeStr = if ((config?.mode ?: "").lowercase() == "default") "default" else "custom"
+            mapOf(
+                "enabled" to (config?.isEnabled ?: false),
+                "mode" to modeStr,
+                "recordingMode" to recordingMode,
+                "samplingRate" to (config?.samplingRate ?: 0.0),
+                "errorSamplingRate" to (config?.errorSamplingRate ?: 0.0),
+                "maskApplicationText" to (config?.isMaskApplicationText ?: true),
+                "maskUserInputText" to (config?.isMaskUserInputText ?: true),
+                "maskAllImages" to (config?.isMaskAllImages ?: true),
+                "maskAllUserTouches" to (config?.isMaskAllUserTouches ?: false),
+                "maskedClasses" to (config?.maskedViewClasses?.toList() ?: emptyList<String>()),
+                "unmaskedClasses" to (config?.unmaskedViewClasses?.toList() ?: emptyList<String>()),
+                "maskedKeys" to (config?.maskedViewTags?.toList() ?: emptyList<String>()),
+                "unmaskedKeys" to (config?.unmaskedViewTags?.toList() ?: emptyList<String>())
+            )
+        } catch (e: Exception) {
+            NewRelic.recordHandledException(e)
+            mapOf("enabled" to false, "recordingMode" to "off")
+        }
+    }
 
     private fun generateStackTraceElement(errorElement: Map<String, String>): StackTraceElement? {
         return try {
