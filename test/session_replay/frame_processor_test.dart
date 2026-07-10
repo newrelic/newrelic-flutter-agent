@@ -127,4 +127,64 @@ void main() {
         timestamp: 2);
     expect(events.length, 2); // full again, not an empty/incremental
   });
+
+  testWidgets('max-interval forces a fresh FullSnapshot once the base ages out',
+      (tester) async {
+    final fp = FrameProcessor(
+        maxFullSnapshotIntervalMs: 10000,
+        maskingConfig: SessionReplayMaskingConfig.unmasked);
+    final reg = NodeIdRegistry();
+
+    await tester.pumpWidget(_ltr(const Text('count: 1')));
+    final first = fp.processFrame(
+        SessionReplay.captureCurrentFrame(
+            idRegistry: reg,
+            maskingConfig: SessionReplayMaskingConfig.unmasked)!,
+        timestamp: 1);
+    expect(first.length, 2); // Meta + Full (base @ ts=1)
+
+    // Small change within the interval => incremental (base not stale yet).
+    await tester.pumpWidget(_ltr(const Text('count: 2')));
+    final within = fp.processFrame(
+        SessionReplay.captureCurrentFrame(
+            idRegistry: reg,
+            maskingConfig: SessionReplayMaskingConfig.unmasked)!,
+        timestamp: 5000);
+    expect(within.length, 1);
+    expect(_typeOf(within.first), 3); // IncrementalSnapshot
+
+    // Small change once the base has aged past the interval => forced full
+    // snapshot; viewport unchanged so no Meta.
+    await tester.pumpWidget(_ltr(const Text('count: 3')));
+    final aged = fp.processFrame(
+        SessionReplay.captureCurrentFrame(
+            idRegistry: reg,
+            maskingConfig: SessionReplayMaskingConfig.unmasked)!,
+        timestamp: 1 + 10000);
+    expect(aged.length, 1, reason: 'full resync, viewport unchanged => no Meta');
+    expect(_typeOf(aged.first), 2); // FullSnapshot
+  });
+
+  testWidgets('with the interval disabled (default), a stale frame stays incremental',
+      (tester) async {
+    final fp = FrameProcessor(
+        maskingConfig: SessionReplayMaskingConfig.unmasked); // interval off (0)
+    final reg = NodeIdRegistry();
+
+    await tester.pumpWidget(_ltr(const Text('count: 1')));
+    fp.processFrame(
+        SessionReplay.captureCurrentFrame(
+            idRegistry: reg,
+            maskingConfig: SessionReplayMaskingConfig.unmasked)!,
+        timestamp: 1);
+
+    await tester.pumpWidget(_ltr(const Text('count: 2')));
+    final late = fp.processFrame(
+        SessionReplay.captureCurrentFrame(
+            idRegistry: reg,
+            maskingConfig: SessionReplayMaskingConfig.unmasked)!,
+        timestamp: 999999);
+    expect(late.length, 1);
+    expect(_typeOf(late.first), 3); // still incremental — interval disabled
+  });
 }

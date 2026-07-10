@@ -108,9 +108,14 @@ class SessionReplay {
     required void Function(RrwebEvent event) onEvent,
     Duration interval = const Duration(seconds: 1),
     String href = 'flutter://app',
+    Duration maxFullSnapshotInterval = Duration.zero,
   }) {
     stopSessionReplay();
-    final fp = FrameProcessor(href: href, maskingConfig: _config);
+    final fp = FrameProcessor(
+      href: href,
+      maskingConfig: _config,
+      maxFullSnapshotIntervalMs: maxFullSnapshotInterval.inMilliseconds,
+    );
     _frameProcessor = fp;
     void tick() {
       if (_frameProcessor != fp) return; // stopped/replaced

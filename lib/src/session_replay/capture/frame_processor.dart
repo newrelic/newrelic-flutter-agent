@@ -29,6 +29,15 @@ class FrameProcessor {
   /// node count, emit a FullSnapshot instead.
   final double fullSnapshotOpRatio;
 
+  /// Max age (ms) of the last FullSnapshot before the next frame is forced to
+  /// be a fresh FullSnapshot instead of a diff. This keeps a recent base within
+  /// a rolling buffer window (error mode), so the buffered events are always
+  /// renderable. `<= 0` disables it (the default) — in full mode every event is
+  /// uploaded, so periodic full snapshots would be pure overhead; error-mode
+  /// capture sets this below the buffer window (e.g. 10 000 for a 15 s window).
+  /// Independent of the size-change and churn triggers, which are always on.
+  final int maxFullSnapshotIntervalMs;
+
   /// Resolved base masking config applied while walking. Defaults privacy-on.
   /// The programmatic `add*` lists are unioned in per-frame via
   /// [SessionReplayConfigSource.effective].
@@ -36,6 +45,7 @@ class FrameProcessor {
 
   EmittedTree? _last;
   Size? _lastViewport;
+  int? _lastFullTimestamp;
   List<IRRect> _touchBlockRects = const [];
 
   /// Global-coordinate rects (blocked / touch-masked regions) from the last
@@ -51,6 +61,7 @@ class FrameProcessor {
   FrameProcessor({
     this.href = 'flutter://app',
     this.fullSnapshotOpRatio = 0.5,
+    this.maxFullSnapshotIntervalMs = 0,
     SessionReplayMaskingConfig maskingConfig =
         SessionReplayMaskingConfig.privacyOnByDefault,
   }) : maskingConfig = maskingConfig;
@@ -85,35 +96,62 @@ class FrameProcessor {
     // full resync.
     final resized = _lastViewport != null && !_sameViewport(_lastViewport!, viewport);
     if (isFirst || resized) {
-      _last = emitted;
-      _lastViewport = viewport;
-      return [
-        MetaEvent(
-          timestamp: timestamp,
-          href: href,
-          width: viewport.width.toInt(),
-          height: viewport.height.toInt(),
-        ),
-        _builder.assemble(emitted, viewport, timestamp: timestamp),
-      ];
+      // New base + viewport → Meta + FullSnapshot.
+      return _emitFull(emitted, viewport, timestamp, withMeta: true);
+    }
+
+    // Max-interval safety net: force a fresh FullSnapshot once the last one has
+    // aged past the configured window, so a rolling error-mode buffer always
+    // retains a renderable base. Viewport unchanged → no Meta needed. Disabled
+    // when maxFullSnapshotIntervalMs <= 0 (full mode).
+    if (maxFullSnapshotIntervalMs > 0 &&
+        _lastFullTimestamp != null &&
+        timestamp - _lastFullTimestamp! >= maxFullSnapshotIntervalMs) {
+      return _emitFull(emitted, viewport, timestamp, withMeta: false);
     }
 
     final mut = _diff.generateMutations(_last!, emitted);
+
+    if (mut != null) {
+      final ops = mut.adds.length +
+          mut.removes.length +
+          mut.texts.length +
+          mut.attributes.length;
+      if (ops > emitted.byId.length * fullSnapshotOpRatio) {
+        // Too churny to be worth an incremental — resync with a full snapshot.
+        // Viewport is unchanged, so no Meta needed.
+        return _emitFull(emitted, viewport, timestamp, withMeta: false);
+      }
+    }
+
     _last = emitted;
     _lastViewport = viewport;
     if (mut == null) return const [];
-
-    final ops = mut.adds.length +
-        mut.removes.length +
-        mut.texts.length +
-        mut.attributes.length;
-    if (ops > emitted.byId.length * fullSnapshotOpRatio) {
-      // Too churny to be worth an incremental — resync with a full snapshot.
-      // Viewport is unchanged, so no Meta needed.
-      return [_builder.assemble(emitted, viewport, timestamp: timestamp)];
-    }
-
     return [IncrementalSnapshotEvent.mutation(timestamp: timestamp, data: mut)];
+  }
+
+  /// Emits a FullSnapshot (optionally preceded by a Meta when the viewport
+  /// changed), and records it as the new base + full-snapshot checkpoint.
+  List<RrwebEvent> _emitFull(
+    EmittedTree emitted,
+    Size viewport,
+    int timestamp, {
+    required bool withMeta,
+  }) {
+    _last = emitted;
+    _lastViewport = viewport;
+    _lastFullTimestamp = timestamp;
+    final full = _builder.assemble(emitted, viewport, timestamp: timestamp);
+    if (!withMeta) return [full];
+    return [
+      MetaEvent(
+        timestamp: timestamp,
+        href: href,
+        width: viewport.width.toInt(),
+        height: viewport.height.toInt(),
+      ),
+      full,
+    ];
   }
 
   /// Forget all state — the next frame becomes a fresh FullSnapshot with a
@@ -121,6 +159,7 @@ class FrameProcessor {
   void reset() {
     _last = null;
     _lastViewport = null;
+    _lastFullTimestamp = null;
     _touchBlockRects = const [];
     _registry = NodeIdRegistry();
   }
