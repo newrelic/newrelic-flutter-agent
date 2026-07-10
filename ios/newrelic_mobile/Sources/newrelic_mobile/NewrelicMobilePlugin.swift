@@ -10,12 +10,29 @@ import NewRelic.NRLogger
 
 @objc(NewrelicMobilePlugin)
 public class NewrelicMobilePlugin: NSObject, FlutterPlugin {
+    var channel: FlutterMethodChannel?
+
     public static func register(with registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "newrelic_mobile", binaryMessenger: registrar.messenger())
         let instance = NewrelicMobilePlugin()
+        instance.channel = channel
         registrar.addMethodCallDelegate(instance, channel: channel)
+        instance.registerSessionReplaySessionObserver()
     }
-    
+
+    // Forward native session restarts to Dart so session replay re-emits a fresh
+    // FullSnapshot for the new session. The agent posts "com.newrelic.sessionStart"
+    // on session start/restart; invokeMethod must run on the main thread.
+    private func registerSessionReplaySessionObserver() {
+        NotificationCenter.default.addObserver(
+            forName: NSNotification.Name("com.newrelic.sessionStart"),
+            object: nil, queue: nil) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.channel?.invokeMethod("onSessionReplaySessionReset", arguments: nil)
+            }
+        }
+    }
+
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult)  {
         let args = call.arguments as? [String : Any?]
         

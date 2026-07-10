@@ -165,11 +165,37 @@ class NewrelicMobile {
     }
     await _channel.invokeMethod('startAgent', params);
 
+    // Receive native->Dart callbacks (e.g. session-replay session reset).
+    _channel.setMethodCallHandler(_handleNativeCall);
+
     // Session replay: resolve the native recording mode (which requires the
     // /connect config) and start capture only once it is not "off", installing
     // the native-resolved masking config. Fire-and-forget; fail-closed until
     // the mode resolves so nothing is captured before /connect.
     unawaited(_initSessionReplayFromNativeConfig());
+  }
+
+  /// Dispatches native->Dart method-channel calls. Currently only the
+  /// session-replay session-reset signal, but keyed by method so more can be
+  /// added without changing the handler wiring.
+  Future<dynamic> _handleNativeCall(MethodCall call) async {
+    if (call.method == 'onSessionReplaySessionReset') {
+      _handleSessionReplaySessionReset();
+    }
+    return null;
+  }
+
+  /// The native session rolled over (background timeout / 4-hour restart /
+  /// setUserId), so the native agent started a new replay session and reset
+  /// isFirstChunk. Restart Dart capture so the new session begins with a fresh
+  /// Meta + FullSnapshot — otherwise incrementals diffed against the old
+  /// snapshot are orphaned and the new session's replay won't render. Drop any
+  /// pending (pre-reset) batch. No-op if capture isn't running.
+  void _handleSessionReplaySessionReset() {
+    if (_srFlushTimer == null) return;
+    _srBatch.clear();
+    _srBatchBytes = 0;
+    _startSessionReplayCapture(); // stops the old processor, starts fresh -> FullSnapshot
   }
 
   /// Polls the native agent for the resolved session-replay configuration until

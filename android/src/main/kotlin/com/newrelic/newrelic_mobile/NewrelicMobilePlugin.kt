@@ -15,6 +15,8 @@ import com.newrelic.agent.android.ApplicationFramework
 import com.newrelic.agent.android.FeatureFlag
 import com.newrelic.agent.android.HttpHeaders
 import com.newrelic.agent.android.NewRelic
+import com.newrelic.agent.android.harvest.Harvest
+import com.newrelic.agent.android.harvest.HarvestLifecycleAware
 import com.newrelic.agent.android.sessionReplay.SessionReplayMode
 import com.newrelic.agent.android.sessionReplay.SessionReplayModeManager
 import com.newrelic.agent.android.logging.AgentLog
@@ -37,6 +39,7 @@ class NewrelicMobilePlugin : FlutterPlugin, MethodCallHandler {
     /// when the Flutter Engine is detached from the Activity
     private lateinit var channel: MethodChannel
     private lateinit var context: Context
+    private var sessionReplayListenerRegistered = false
     companion object {
         private const val AGENT_VERSION = "1.2.6"
     }
@@ -161,6 +164,22 @@ class NewrelicMobilePlugin : FlutterPlugin, MethodCallHandler {
 
                 NewRelic.setAttribute("DartVersion", dartVersion)
                 StatsEngine.get().inc("Supportability/Mobile/Android/Flutter/Agent/$AGENT_VERSION")
+
+                // Forward native session restarts to Dart so session replay can re-emit
+                // a fresh FullSnapshot for the new session. HarvestLifecycleAware fires on
+                // the harvest thread; hop to the main thread for the method channel.
+                if (!sessionReplayListenerRegistered) {
+                    sessionReplayListenerRegistered = true
+                    val mainHandler = Handler(Looper.getMainLooper())
+                    Harvest.addHarvestListener(object : HarvestLifecycleAware {
+                        override fun onSessionRestarted() {
+                            mainHandler.post {
+                                channel.invokeMethod("onSessionReplaySessionReset", null)
+                            }
+                        }
+                    })
+                }
+
                 result.success("Agent Started")
             }
 
