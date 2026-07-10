@@ -5,22 +5,31 @@ masked rrweb and **forwards it to the native iOS/Android agents**, which upload
 it through their existing SR pipeline (gzip / batch / offline / retry / endpoint)
 and **own sampling + remote config**. Player = the existing NR1 session-replay
 UI. See also `SESSION_REPLAY_DECISIONS.md`, `SESSION_REPLAY_MASKING.md`,
-`SESSION_REPLAY_NATIVE_TEST_SETUP.md`.
+`SESSION_REPLAY_NATIVE_TEST_SETUP.md`, and — for the remaining error-mode work —
+`SESSION_REPLAY_ERROR_MODE_DESIGN.md`.
 
 Repos/branches:
 - Plugin: `newrelic-flutter-agent` @ `feature/session-replay`
 - iOS agent: `newrelic-ios-agent` @ `feature/session-replay-flutter-ingest` (dep pin `NewRelicAgent ~> 7.7.2`)
-- Android agent: `newrelic-android-agent` @ `develop` (plugin dep `android-agent:7.7.5`)
+- Android agent: `newrelic-android-agent` @ `feature/session-replay-flutter-ingest` (branched from `develop`; agent version 7.7.7)
 
 ---
 
 ## 1. Current status
 
-**iOS — DONE and verified end-to-end** (`accepted=true`, real Flutter frames render in NR1; native blank double-capture suppressed). Committed:
-- plugin `650aeb7` (transport + config-gated capture), `11fb873` (removed `[NR-SR-TEST]` debug logs)
-- iOS agent `9dc0611e` (public APIs)
+**Full mode — DONE and verified end-to-end on BOTH platforms**, committed.
+- **iOS** (`accepted=true`, renders in NR1; native blank double-capture suppressed):
+  plugin `650aeb7`/`a9e785c` (full-only gate)/`37c645a` (session-reset)/`6d4762f` (periodic snapshots);
+  iOS agent `9dc0611e`/`836d5266` (full-only gate)/`95481934` (session-start notification).
+- **Android** (`accepted=true` ×52; **115 SessionReplay events confirmed in NR**; native capture suppressed):
+  plugin `677ba1f` (handlers)/`37c645a` (session-reset); Android agent `8ab5a834` (ingest/suppression/onSessionRestarted).
 
-**Android — NOT wired.** The plugin's Kotlin handler has zero SR cases. Only the config getter exists natively; ingest + suppression are missing (see §4).
+Done: **Phase 1** (full-only gate) · **Phase 2** (transport, config-gated capture, native-capture
+suppression, session-reset callback — both platforms) · **Phase 3 prereq B** (adaptive periodic
+FullSnapshots, `6d4762f`, 88 tests). **Remaining: error-mode buffering** — scoped in
+`SESSION_REPLAY_ERROR_MODE_DESIGN.md`; the **Dart-side buffer is recommended** (self-contained: a
+rolling Dart buffer + flush-on-error + a one-line native gate revert per agent — no cross-team
+native buffer needed).
 
 Cross-repo pair: the plugin commit needs the agent commit's symbols to link — **agent ships first**, then bump the plugin's `NewRelicAgent` podspec pin, then release the plugin. Guarded Dart calls no-op on older agents (`MissingPluginException` swallowed).
 
@@ -179,10 +188,14 @@ errors**, since Dart `recordError` → `MobileHandledException`) + `CrashSession
 
 ## 10. Next actions (suggested order)
 
-1. **Phase 1 — Switch iOS to Option A** (full-only gate) — small, ships correctness now.
-2. **Phase 2 — Android parity + session-reset callback:** wire config getter (plugin-only)
-   + add ingest entry & suppression flag to the Android agent + wire the two plugin
-   handlers; **and** add the session-start callback to *both* agents (§7.1) + Dart
-   re-snapshot handling. Brings Android to iOS's state and fixes multi-session on both.
-3. **Phase 3 — Option B** as a cross-team effort (periodic snapshots + per-agent buffer routing).
-4. Reverse the local test scaffolding per `SESSION_REPLAY_NATIVE_TEST_SETUP.md` before merge.
+1. ✅ **Phase 1 — iOS full-only gate.** Done (`a9e785c`/`836d5266`).
+2. ✅ **Phase 2 — Android parity + session-reset callback.** Done + verified both platforms
+   (Android agent `8ab5a834`, plugin `677ba1f`, session-reset `37c645a`/`95481934`).
+3. ✅ **Phase 3 prereq B — adaptive periodic FullSnapshots.** Done (`6d4762f`, 88 tests).
+4. **Error-mode buffering** — see `SESSION_REPLAY_ERROR_MODE_DESIGN.md`. Recommended: the
+   **Dart-side buffer** (rolling buffer + flush-on-error in Dart + a one-line native gate
+   revert per agent). E2E test needs a staging error-sampling config. Native-side buffers
+   (iOS parallel / Android file-join + `switchModeOnError` TODO) are the fallback.
+5. **Before PRs:** reverse the local test scaffolding per `SESSION_REPLAY_NATIVE_TEST_SETUP.md`,
+   and clean up the pre-existing invalid attribute `"Flutter Agent Version"` (spaces →
+   `nr.invalidAttributeCount:1` on every event).
