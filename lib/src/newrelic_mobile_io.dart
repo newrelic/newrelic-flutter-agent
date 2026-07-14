@@ -20,10 +20,16 @@ import 'package:newrelic_mobile/version.dart';
 import 'package:stack_trace/stack_trace.dart';
 
 import '../metricunit.dart';
+import 'session_replay/error_buffer.dart';
 import 'session_replay/masking/config_source.dart';
 import 'session_replay/masking/session_replay_local_config.dart';
 import 'session_replay/rrweb/event.dart';
 import 'session_replay/session_replay.dart';
+
+/// How captured session-replay events are handled downstream: forwarded
+/// immediately (full mode) or held in a rolling buffer until an error
+/// (error mode). See the session-replay transport block below.
+enum _SrUploadMode { fullImmediate, errorBuffering }
 
 class NewrelicMobile {
   static final NewrelicMobile instance = NewrelicMobile._();
@@ -112,6 +118,10 @@ class NewrelicMobile {
     eventParams.remove('stackTraceElements');
     eventParams.remove('attributes');
 
+    // In error mode, upload the buffered session-replay window before reporting
+    // the error, so the problem session's lead-up is associated with it.
+    _maybeFlushSessionReplayOnError();
+
     await _channel.invokeMethod('recordError', params);
   }
 
@@ -192,22 +202,49 @@ class NewrelicMobile {
   /// snapshot are orphaned and the new session's replay won't render. Drop any
   /// pending (pre-reset) batch. No-op if capture isn't running.
   void _handleSessionReplaySessionReset() {
-    if (_srFlushTimer == null) return;
+    if (_srFlushTimer == null) return; // capture not running — nothing to reset
     _srBatch.clear();
     _srBatchBytes = 0;
-    _startSessionReplayCapture(); // stops the old processor, starts fresh -> FullSnapshot
+    _srErrorBuffer = null;
+    // A new native session may sample differently (error <-> full <-> off), so
+    // re-resolve the mode and restart capture in lockstep with the native
+    // isFirstChunk reset.
+    unawaited(_reResolveSessionReplayModeAfterReset());
+  }
+
+  /// Re-fetch the recording mode once (config is already resolved post-connect)
+  /// and restart capture in the resolved mode, or stop if the new session is
+  /// sampled off.
+  Future<void> _reResolveSessionReplayModeAfterReset() async {
+    String mode = 'off';
+    try {
+      final dynamic r =
+          await _channel.invokeMethod('getSessionReplayConfiguration');
+      if (r is Map) {
+        SessionReplay.maskingConfig = SessionReplayConfigSource.fromNative(r);
+        mode = (r['recordingMode'] as String?) ?? 'off';
+      }
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+    if (mode == 'full' || mode == 'error') {
+      _startSessionReplayCapture(errorMode: mode == 'error');
+    } else {
+      _stopSessionReplayCapture();
+    }
   }
 
   /// Polls the native agent for the resolved session-replay configuration until
-  /// it reports `full` recording mode (which only happens after `/connect`),
-  /// then installs the native masking config and starts capture. Stays off if
-  /// the native agent lacks the getter (older agent / Android not yet wired) or
-  /// if the session never reaches full mode within the polling window.
+  /// it reports `full` or `error` recording mode (which only happens after
+  /// `/connect`), then installs the native masking config and starts capture.
+  /// Stays off if the native agent lacks the getter (older agent) or if the
+  /// session never reaches a recording mode within the polling window.
   ///
-  /// Flutter session replay is **full-mode only** for now: `error` mode buffers
-  /// frames until an error and uploads only then, which we don't yet implement
-  /// for Flutter-forwarded events (see SESSION_REPLAY_NATIVE_ROADMAP.md, Option
-  /// B). So `error`/`off` do not start capture.
+  /// `full` forwards events immediately; `error` buffers a rolling window
+  /// Dart-side and uploads it only when an error occurs (then forwards for the
+  /// rest of the session). `off` does not start capture.
   Future<void> _initSessionReplayFromNativeConfig() async {
     const maxAttempts = 30; // ~30s: enough for /connect to land the SR config
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
@@ -222,9 +259,9 @@ class NewrelicMobile {
         cfg = null; // transient — retry
       }
       final mode = (cfg?['recordingMode'] as String?) ?? 'off';
-      if (mode == 'full') {
+      if (mode == 'full' || mode == 'error') {
         SessionReplay.maskingConfig = SessionReplayConfigSource.fromNative(cfg!);
-        _startSessionReplayCapture();
+        _startSessionReplayCapture(errorMode: mode == 'error');
         return;
       }
       await Future<void>.delayed(const Duration(seconds: 1));
@@ -355,15 +392,37 @@ class NewrelicMobile {
   // Batches rrweb events from the capture loop and forwards them to the native
   // uploader via `recordSessionReplayEvents`. Fire-and-forget so the UI isolate
   // is never blocked; batched under the native ~1MB compressed cap.
+  //
+  // Two upload modes, resolved from the native recording mode:
+  //  - fullImmediate: forward events as they arrive (batched) — full mode.
+  //  - errorBuffering: hold a rolling window in [_srErrorBuffer] and upload it
+  //    only when an error occurs ([_maybeFlushSessionReplayOnError]), then
+  //    switch to fullImmediate for the rest of the session — error mode.
   final List<Map<String, dynamic>> _srBatch = <Map<String, dynamic>>[];
   int _srBatchBytes = 0;
   static const int _srMaxBatchBytes = 600 * 1024; // conservative pre-gzip cap
   Timer? _srFlushTimer;
 
-  /// Capture sink: enqueue one rrweb event, flushing first if the batch would
-  /// exceed the size cap. Wire as the `onEvent` of `SessionReplay.startSessionReplay`.
-  void enqueueSessionReplayEvent(RrwebEvent event) {
-    final Map<String, dynamic> json = event.toJson();
+  _SrUploadMode _srUploadMode = _SrUploadMode.fullImmediate;
+  SessionReplayErrorBuffer? _srErrorBuffer;
+  static const int _srErrorWindowMs = 15000; // match the native 15 s buffer
+  static const int _srErrorFullSnapshotIntervalMs = 10000; // < window
+
+  /// Capture sink: enqueue one rrweb event. Wire as the `onEvent` of
+  /// `SessionReplay.startSessionReplay` / `startTouchCapture`.
+  void enqueueSessionReplayEvent(RrwebEvent event) =>
+      _enqueueSessionReplayJson(event.toJson());
+
+  void _enqueueSessionReplayJson(Map<String, dynamic> json) {
+    if (_srUploadMode == _SrUploadMode.errorBuffering) {
+      final buf = _srErrorBuffer;
+      if (buf == null) return;
+      buf.add(json);
+      buf.prune((json['timestamp'] as num?)?.toInt() ??
+          DateTime.now().millisecondsSinceEpoch);
+      return;
+    }
+    // fullImmediate: batch + size-capped flush.
     final int approxBytes = jsonEncode(json).length;
     if (_srBatch.isNotEmpty && _srBatchBytes + approxBytes > _srMaxBatchBytes) {
       _flushSessionReplayBatch();
@@ -380,6 +439,20 @@ class NewrelicMobile {
     unawaited(_recordSessionReplayEvents(payload));
   }
 
+  /// On an error, if buffering (error mode), upload the buffered window (which
+  /// begins with a renderable Meta+FullSnapshot base) and switch to immediate
+  /// forwarding for the rest of the session. No-op in full mode or once already
+  /// transitioned, so a second error doesn't re-drain.
+  void _maybeFlushSessionReplayOnError() {
+    if (_srUploadMode != _SrUploadMode.errorBuffering) return;
+    final buf = _srErrorBuffer;
+    if (buf != null && !buf.isEmpty) {
+      unawaited(_recordSessionReplayEvents(jsonEncode(buf.drain())));
+    }
+    _srUploadMode = _SrUploadMode.fullImmediate;
+    _srErrorBuffer = null;
+  }
+
   Future<void> _recordSessionReplayEvents(String eventsJSON) async {
     try {
       await _channel
@@ -391,17 +464,66 @@ class NewrelicMobile {
     }
   }
 
-  /// Starts Dart-side session-replay capture, forwarding events to the native
-  /// uploader. Phase B gates this on the native-resolved recording mode (via
-  /// [getSessionReplayConfiguration]); until then it starts whenever the agent
-  /// is up.
-  void _startSessionReplayCapture() {
-    SessionReplay.startSessionReplay(onEvent: enqueueSessionReplayEvent);
+  /// Starts Dart-side session-replay capture in the given mode. In [errorMode]
+  /// events are held in a rolling buffer and uploaded only on error, and
+  /// capture forces periodic FullSnapshots below the buffer window so the
+  /// buffered slice is always renderable; otherwise events forward immediately.
+  void _startSessionReplayCapture({required bool errorMode}) {
+    if (errorMode) {
+      _srUploadMode = _SrUploadMode.errorBuffering;
+      _srErrorBuffer = SessionReplayErrorBuffer(windowMs: _srErrorWindowMs);
+    } else {
+      _srUploadMode = _SrUploadMode.fullImmediate;
+      _srErrorBuffer = null;
+    }
+    _srBatch.clear();
+    _srBatchBytes = 0;
+    SessionReplay.startSessionReplay(
+      onEvent: enqueueSessionReplayEvent,
+      maxFullSnapshotInterval: errorMode
+          ? const Duration(milliseconds: _srErrorFullSnapshotIntervalMs)
+          : Duration.zero,
+    );
     SessionReplay.startTouchCapture(onEvent: enqueueSessionReplayEvent);
     _srFlushTimer?.cancel();
     _srFlushTimer = Timer.periodic(
         const Duration(seconds: 1), (_) => _flushSessionReplayBatch());
   }
+
+  void _stopSessionReplayCapture() {
+    SessionReplay.stopSessionReplay();
+    SessionReplay.stopTouchCapture();
+    _srFlushTimer?.cancel();
+    _srFlushTimer = null;
+    _srBatch.clear();
+    _srBatchBytes = 0;
+    _srErrorBuffer = null;
+    _srUploadMode = _SrUploadMode.fullImmediate;
+  }
+
+  @visibleForTesting
+  void debugStartSessionReplayErrorBuffering() {
+    _srUploadMode = _SrUploadMode.errorBuffering;
+    _srErrorBuffer = SessionReplayErrorBuffer(windowMs: _srErrorWindowMs);
+    _srBatch.clear();
+    _srBatchBytes = 0;
+  }
+
+  @visibleForTesting
+  void debugSetSessionReplayFullImmediate() {
+    _srUploadMode = _SrUploadMode.fullImmediate;
+    _srErrorBuffer = null;
+    _srBatch.clear();
+    _srBatchBytes = 0;
+  }
+
+  @visibleForTesting
+  void debugEnqueueSessionReplayJson(Map<String, dynamic> json) =>
+      _enqueueSessionReplayJson(json);
+
+  @visibleForTesting
+  String get debugSrUploadMode =>
+      _srUploadMode == _SrUploadMode.errorBuffering ? 'errorBuffering' : 'full';
 
   Future<String> startInteraction(String actionName) async {
     Config con = getAgentConfiguration();

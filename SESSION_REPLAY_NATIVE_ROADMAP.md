@@ -192,10 +192,20 @@ errors**, since Dart `recordError` → `MobileHandledException`) + `CrashSession
 2. ✅ **Phase 2 — Android parity + session-reset callback.** Done + verified both platforms
    (Android agent `8ab5a834`, plugin `677ba1f`, session-reset `37c645a`/`95481934`).
 3. ✅ **Phase 3 prereq B — adaptive periodic FullSnapshots.** Done (`6d4762f`, 88 tests).
-4. **Error-mode buffering** — see `SESSION_REPLAY_ERROR_MODE_DESIGN.md`. Recommended: the
-   **Dart-side buffer** (rolling buffer + flush-on-error in Dart + a one-line native gate
-   revert per agent). E2E test needs a staging error-sampling config. Native-side buffers
-   (iOS parallel / Android file-join + `switchModeOnError` TODO) are the fallback.
-5. **Before PRs:** reverse the local test scaffolding per `SESSION_REPLAY_NATIVE_TEST_SETUP.md`,
+4. ✅ **Error-mode buffering (Dart-side)** — DONE (unit-tested; not yet E2E). `SessionReplayErrorBuffer`
+   (`lib/src/session_replay/error_buffer.dart`) + `_SrUploadMode` state machine + `recordError` flush
+   hook in `newrelic_mobile_io.dart`; `FrameProcessor` forced fulls carry a Meta in error mode; native
+   ingest gates relaxed to `!= off` (iOS `NewRelicAgentInternal.m`, Android `SessionReplay.java`). 104 SR
+   tests green. **E2E still needs a staging config with `sampling_rate=0` + `error_sampling_rate=1.0`.**
+   See `SESSION_REPLAY_ERROR_MODE_DESIGN.md`.
+5. **DEFERRED — config poll → push callback + test-harness fix.** `startAgent`'s SR config poll
+   (`_initSessionReplayFromNativeConfig`) landed `getSessionReplayConfiguration` in the shared
+   `methodCalLogs` (commit `650aeb7`), turning **14 `"agent should start"` tests red** (regression, since
+   `650aeb7`). Real root cause is the fragile shared-singleton/no-`fakeAsync` test harness. Cheap fix:
+   harden `tearDown` (cancel SR timer + reset) so SR resolution can't leak into later tests — greens the
+   14 with no native work. Nicer/bigger follow-up: replace the poll with a native→Dart "config resolved"
+   push (SR starts ~1s post-connect vs up to 30s) — scoped + adversarially reviewed, but still needs the
+   harness fix and must avoid a no-retry latch-off + cold-start double-fire. (memory: `sr-config-push-callback`.)
+6. **Before PRs:** reverse the local test scaffolding per `SESSION_REPLAY_NATIVE_TEST_SETUP.md`,
    and clean up the pre-existing invalid attribute `"Flutter Agent Version"` (spaces →
    `nr.invalidAttributeCount:1` on every event).

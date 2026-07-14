@@ -154,15 +154,71 @@ void main() {
     expect(_typeOf(within.first), 3); // IncrementalSnapshot
 
     // Small change once the base has aged past the interval => forced full
-    // snapshot; viewport unchanged so no Meta.
+    // snapshot. In error mode (interval > 0) the forced full carries a Meta so
+    // any rolling-buffer checkpoint is a renderable [Meta, FullSnapshot] base.
     await tester.pumpWidget(_ltr(const Text('count: 3')));
     final aged = fp.processFrame(
         SessionReplay.captureCurrentFrame(
             idRegistry: reg,
             maskingConfig: SessionReplayMaskingConfig.unmasked)!,
         timestamp: 1 + 10000);
-    expect(aged.length, 1, reason: 'full resync, viewport unchanged => no Meta');
-    expect(_typeOf(aged.first), 2); // FullSnapshot
+    expect(aged.length, 2,
+        reason: 'error-mode forced full => Meta + FullSnapshot');
+    expect(_typeOf(aged[0]), 4); // Meta
+    expect(_typeOf(aged[1]), 2); // FullSnapshot
+  });
+
+  testWidgets('full mode: a churn resync stays Meta-less (no viewport change)',
+      (tester) async {
+    // fullSnapshotOpRatio 0 => any mutation is "too churny" and forces a full
+    // resync. Interval 0 (full mode) => the resync carries no Meta.
+    final fp = FrameProcessor(
+        fullSnapshotOpRatio: 0,
+        maskingConfig: SessionReplayMaskingConfig.unmasked);
+    final reg = NodeIdRegistry();
+
+    await tester.pumpWidget(_ltr(const Text('count: 1')));
+    final first = fp.processFrame(
+        SessionReplay.captureCurrentFrame(
+            idRegistry: reg,
+            maskingConfig: SessionReplayMaskingConfig.unmasked)!,
+        timestamp: 1);
+    expect(first.length, 2); // Meta + Full
+
+    await tester.pumpWidget(_ltr(const Text('count: 2')));
+    final churn = fp.processFrame(
+        SessionReplay.captureCurrentFrame(
+            idRegistry: reg,
+            maskingConfig: SessionReplayMaskingConfig.unmasked)!,
+        timestamp: 2);
+    expect(churn.length, 1, reason: 'full mode churn resync => no Meta');
+    expect(_typeOf(churn.first), 2); // FullSnapshot only
+  });
+
+  testWidgets('error mode: a churn resync carries a Meta', (tester) async {
+    final fp = FrameProcessor(
+        fullSnapshotOpRatio: 0,
+        maxFullSnapshotIntervalMs: 10000,
+        maskingConfig: SessionReplayMaskingConfig.unmasked);
+    final reg = NodeIdRegistry();
+
+    await tester.pumpWidget(_ltr(const Text('count: 1')));
+    final first = fp.processFrame(
+        SessionReplay.captureCurrentFrame(
+            idRegistry: reg,
+            maskingConfig: SessionReplayMaskingConfig.unmasked)!,
+        timestamp: 1);
+    expect(first.length, 2);
+
+    await tester.pumpWidget(_ltr(const Text('count: 2')));
+    final churn = fp.processFrame(
+        SessionReplay.captureCurrentFrame(
+            idRegistry: reg,
+            maskingConfig: SessionReplayMaskingConfig.unmasked)!,
+        timestamp: 2);
+    expect(churn.length, 2, reason: 'error mode churn resync => Meta + Full');
+    expect(_typeOf(churn[0]), 4); // Meta
+    expect(_typeOf(churn[1]), 2); // FullSnapshot
   });
 
   testWidgets('with the interval disabled (default), a stale frame stays incremental',

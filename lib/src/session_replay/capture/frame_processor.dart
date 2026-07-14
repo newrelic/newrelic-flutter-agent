@@ -102,12 +102,13 @@ class FrameProcessor {
 
     // Max-interval safety net: force a fresh FullSnapshot once the last one has
     // aged past the configured window, so a rolling error-mode buffer always
-    // retains a renderable base. Viewport unchanged → no Meta needed. Disabled
-    // when maxFullSnapshotIntervalMs <= 0 (full mode).
+    // retains a renderable base. This path only runs in error mode
+    // (maxFullSnapshotIntervalMs > 0); the forced full carries a Meta so any
+    // checkpoint the buffer prunes down to is a renderable [Meta, FullSnapshot].
     if (maxFullSnapshotIntervalMs > 0 &&
         _lastFullTimestamp != null &&
         timestamp - _lastFullTimestamp! >= maxFullSnapshotIntervalMs) {
-      return _emitFull(emitted, viewport, timestamp, withMeta: false);
+      return _emitFull(emitted, viewport, timestamp, withMeta: true);
     }
 
     final mut = _diff.generateMutations(_last!, emitted);
@@ -119,8 +120,11 @@ class FrameProcessor {
           mut.attributes.length;
       if (ops > emitted.byId.length * fullSnapshotOpRatio) {
         // Too churny to be worth an incremental — resync with a full snapshot.
-        // Viewport is unchanged, so no Meta needed.
-        return _emitFull(emitted, viewport, timestamp, withMeta: false);
+        // In error mode (interval > 0) the resync carries a Meta so a
+        // resync-anchored buffer checkpoint stays renderable; in full mode the
+        // viewport is unchanged so no Meta is needed.
+        return _emitFull(emitted, viewport, timestamp,
+            withMeta: maxFullSnapshotIntervalMs > 0);
       }
     }
 
