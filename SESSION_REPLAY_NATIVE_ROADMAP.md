@@ -8,10 +8,15 @@ UI. See also `SESSION_REPLAY_DECISIONS.md`, `SESSION_REPLAY_MASKING.md`,
 `SESSION_REPLAY_NATIVE_TEST_SETUP.md`, and — for the remaining error-mode work —
 `SESSION_REPLAY_ERROR_MODE_DESIGN.md`.
 
-Repos/branches:
+Repos/branches (all unmerged, local only):
 - Plugin: `newrelic-flutter-agent` @ `feature/session-replay`
-- iOS agent: `newrelic-ios-agent` @ `feature/session-replay-flutter-ingest` (dep pin `NewRelicAgent ~> 7.7.2`)
-- Android agent: `newrelic-android-agent` @ `feature/session-replay-flutter-ingest` (branched from `develop`; agent version 7.7.7)
+- iOS agent: `newrelic-ios-agent` @ `feature/session-replay-flutter-ingest-v2` — worktree
+  `../newrelic-ios-agent-sr-v2`, ported onto `origin/develop` `94ae898c` on 2026-09-28 (plugin dep pin `NewRelicAgent ~> 7.7.2`)
+- Android agent: `newrelic-android-agent` @ `feature/session-replay-flutter-ingest-v2` — worktree
+  `../newrelic-android-agent-sr-v2`, ported onto `origin/develop` `33321892` on 2026-09-28; published locally as `7.8.3-flutter-sr`
+- The original `feature/session-replay-flutter-ingest` branches (based on June/July `develop`, 167/208 commits
+  behind) are kept for reference; commit hashes in §1 refer to them. v2 equivalents: iOS `533e0dcc`/`ae369d2b`/
+  `72e36bac`/`44893ae4`, Android `8811603a`/`dee21993`.
 
 ---
 
@@ -26,10 +31,16 @@ Repos/branches:
 
 Done: **Phase 1** (full-only gate) · **Phase 2** (transport, config-gated capture, native-capture
 suppression, session-reset callback — both platforms) · **Phase 3 prereq B** (adaptive periodic
-FullSnapshots, `6d4762f`, 88 tests). **Remaining: error-mode buffering** — scoped in
-`SESSION_REPLAY_ERROR_MODE_DESIGN.md`; the **Dart-side buffer is recommended** (self-contained: a
-rolling Dart buffer + flush-on-error + a one-line native gate revert per agent — no cross-team
-native buffer needed).
+FullSnapshots, `6d4762f`, 88 tests) · **Error mode, Dart-side buffer** (`5aacce4`; E2E on iOS
+2026-07-14, **Android E2E pending**). Options and follow-ups (1b disk persistence, 1c native error
+signal) are in `SESSION_REPLAY_ERROR_MODE_DESIGN.md`.
+
+**Port to current `develop` (2026-09-28):** both agent branches re-applied as `-v2` (see Repos).
+- iOS: builds; `SessionReplayHarvestEndToEndTests` + reporter tests 14/14 pass. The upload tail was
+  restructured to fit upstream's new `encodeReplayPayload` (see §2).
+- Android: compiles. Robolectric unit tests can't run locally: 442/447 fail with
+  `NoClassDefFoundError: RoboCookieManager`, identically on untouched `develop` (Robolectric 4.9
+  vs JDK 21). Needs a JDK-17 environment / CI to verify.
 
 Cross-repo pair: the plugin commit needs the agent commit's symbols to link — **agent ships first**, then bump the plugin's `NewRelicAgent` podspec pin, then release the plugin. Guarded Dart calls no-op on older agents (`MissingPluginException` swallowed).
 
@@ -50,8 +61,10 @@ On iOS, `SessionReplayReporter.uploadURL(...)` stamps everything (confirmed, lin
 ```
 
 Our ingest (`recordSessionReplayEvents`) extracts first/last timestamps from the
-rrweb array (`timestampBounds`), uses the manager's `isFirstChunk`, and feeds the
-shared `buildUpload → uploadURL` tail (refactored out of `createReplayUpload`).
+rrweb array (`timestampBounds`), uses the manager's `isFirstChunk`, gzips via the
+shared `compressReplayPayload`, and feeds the shared `buildUpload(payload:…) → uploadURL`
+tail. (On v2: upstream split `createReplayUpload` into `encodeReplayPayload` +
+`createReplayUpload`; our helpers sit under that split without changing its behavior.)
 That's why iOS "just worked": we inherit the exact upload contract in the agent.
 
 **Implication for Android:** `SessionReplayReporter.reportSessionReplayData(byte[] bytes, Map attributes)`
@@ -89,13 +102,16 @@ classes (`SessionReplayConfiguration` defaults mode `"default"`,
 
 | Need | iOS (`newrelic-ios-agent`) | Android (`newrelic-android-agent`) |
 |---|---|---|
-| Ingest (attribute-owning entry) | ✅ `recordSessionReplayEvents(NSString)` | ❌ **ADD** thin entry mirroring iOS (owns timestamps/isFirstChunk/version) |
+| Ingest (attribute-owning entry) | ✅ `recordSessionReplayEvents(NSString)` | ✅ `SessionReplay.recordSessionReplayEvents(String)` (agent builds timestamps/isFirstChunk) |
 | Config getter | ✅ `sessionReplayConfiguration` | ✅ `AgentConfiguration.getSessionReplayConfiguration()` — plugin wiring only |
-| Native-capture suppression | ✅ `setSessionReplayExternalCaptureSource:` / `externalCaptureSource` | ❌ **ADD** flag mirroring iOS (capture is `ActivityLifecycleCallbacks` + view-walk → blank for Flutter) |
-| Ingest gate decoupling | ✅ gate on config-derived recording mode, not the native capture-loop state | ❌ **ADD** with the ingest entry |
-| **Error-mode buffering (B)** | ❌ eventually — route external rrweb into `NRMASessionReplay` buffer + reuse `onError`/persist | ❌ eventually — route into `SessionReplayStore` + reuse `CrashSessionReplayHandler` |
+| Native-capture suppression | ✅ `setSessionReplayExternalCaptureSource:` / `externalCaptureSource` | ✅ `setSessionReplayExternalCaptureSource` → `SessionReplay.setExternalCaptureSource` |
+| Ingest gate decoupling | ✅ gate on config-derived recording mode (`!= off`) | ✅ gate on mode manager (`!= off`) |
+| Session-reset signal | ✅ session-start notification | ✅ `onSessionRestarted` → plugin |
+| Error-mode native buffer (Option 2) | ❌ not built — needs parallel rrweb buffer or refactor | ❌ not built — would join the working file |
+| Native error signal to Dart (1c) | ❌ proposed | ❌ proposed |
 
-**Summary: iOS is done except B. Android needs ingest + suppression (+ gate decoupling), then B on both.**
+**Summary (PoC): the full-mode surface and gate relaxation exist on both agents. The Dart buffer covers
+error mode; native buffers are only needed if exact native parity is required.**
 
 ---
 
@@ -160,6 +176,17 @@ errors**, since Dart `recordError` → `MobileHandledException`) + `CrashSession
 4. **Mid-session config → off.** If remote config disables SR mid-session, Dart keeps
    capturing (native gate correctly drops the events, so it's safe, just wasteful).
    Minor Dart optimization (stop capture on config change). No agent change.
+5. **First chunk must start with Meta — FIXED in the plugin (2026-09-28, uncommitted).** The
+   player rejects a chunk whose first event isn't Meta ("First event didn't include meta"); iOS
+   fixed the native equivalent in NR-601844. Our full-mode batching let a touch captured before
+   the first tick lead the chunk (a test reproduced it). Fix: `_srAwaitingMeta` drops events
+   before a capture run's first Meta in full mode; the error buffer already guarded this.
+   3 tests in `error_mode_io_test.dart`.
+6. **Sampling seed read too early (iOS).** `isSessionReplaySampled` is `seed <= rate` and the seed
+   is 0 until `makeSampleSeeds` runs in `sessionStartInitialization`. Native's own
+   `sessionReplayStart` runs after that, so the likely trigger for the wrong-FULL result we saw
+   is **our config getter being polled before session init**. Fix mainly on our side (getter
+   ensures seeds exist); an upstream guard is optional hardening.
 
 ---
 
@@ -183,6 +210,13 @@ errors**, since Dart `recordError` → `MobileHandledException`) + `CrashSession
 - **Both:** ~~is a session-change push signal warranted vs polling?~~ **DECIDED** —
   add a session-start callback to both agents in Phase 2 (no existing notification to
   observe; polling skipped to avoid the isFirstChunk race). (§7.1)
+- **Both — error mode:** would you accept a native→plugin "error happened" signal (1c), so errors
+  raised on the native side also flush the Dart buffer? (Both agents already switch to FULL
+  natively on Flutter errors; this is the reverse direction.)
+- **Both — NEW gap (found 2026-09-17):** native-capture suppression
+  (`externalCaptureSource` / `setSessionReplayExternalCaptureSource`) is a
+  single global, process-lifetime switch, not scoped to "a Flutter view is
+  currently on screen." See §11.
 
 ---
 
@@ -192,12 +226,16 @@ errors**, since Dart `recordError` → `MobileHandledException`) + `CrashSession
 2. ✅ **Phase 2 — Android parity + session-reset callback.** Done + verified both platforms
    (Android agent `8ab5a834`, plugin `677ba1f`, session-reset `37c645a`/`95481934`).
 3. ✅ **Phase 3 prereq B — adaptive periodic FullSnapshots.** Done (`6d4762f`, 88 tests).
-4. ✅ **Error-mode buffering (Dart-side)** — DONE (unit-tested; not yet E2E). `SessionReplayErrorBuffer`
+4. ✅ **Error-mode buffering (Dart-side)** — built in the PoC. `SessionReplayErrorBuffer`
    (`lib/src/session_replay/error_buffer.dart`) + `_SrUploadMode` state machine + `recordError` flush
    hook in `newrelic_mobile_io.dart`; `FrameProcessor` forced fulls carry a Meta in error mode; native
-   ingest gates relaxed to `!= off` (iOS `NewRelicAgentInternal.m`, Android `SessionReplay.java`). 104 SR
-   tests green. **E2E still needs a staging config with `sampling_rate=0` + `error_sampling_rate=1.0`.**
-   See `SESSION_REPLAY_ERROR_MODE_DESIGN.md`.
+   ingest gates relaxed to `!= off` (iOS `NewRelicAgentInternal.m`, Android `SessionReplay.java`).
+   **E2E on iOS 2026-07-14** (buffered → flushed on error → accepted, renderable first chunk).
+   **Android E2E pending** (staging config `sampling_rate=0` + `error_sampling_rate=1.0`). Follow-ups
+   1b/1c: see `SESSION_REPLAY_ERROR_MODE_DESIGN.md`.
+4a. ✅ **Agent branches ported to current `develop`** (2026-09-28) — see §1 and Repos. Example app
+   switched to the v2 worktrees (`SESSION_REPLAY_NATIVE_TEST_SETUP.md`).
+4b. ✅ **Meta-first fix** (§7.5). 107 SR tests green.
 5. **DEFERRED — config poll → push callback + test-harness fix.** `startAgent`'s SR config poll
    (`_initSessionReplayFromNativeConfig`) landed `getSessionReplayConfiguration` in the shared
    `methodCalLogs` (commit `650aeb7`), turning **14 `"agent should start"` tests red** (regression, since
@@ -209,3 +247,63 @@ errors**, since Dart `recordError` → `MobileHandledException`) + `CrashSession
 6. **Before PRs:** reverse the local test scaffolding per `SESSION_REPLAY_NATIVE_TEST_SETUP.md`,
    and clean up the pre-existing invalid attribute `"Flutter Agent Version"` (spaces →
    `nr.invalidAttributeCount:1` on every event).
+
+---
+
+## 11. Newly discovered gap — hybrid / add-to-app apps
+
+**Not previously considered anywhere in these docs** — everything above
+assumes Flutter owns the entire app UI. Verified against source
+(`SessionReplayManager.swift:47-126`, iOS): `externalCaptureSource` is one
+boolean on the single agent-wide `SessionReplayManager` instance
+(`NewRelicAgentInternal.m:395`). Its `didSet` tears native capture down via
+`stop()` if running, and its `start()` guard (`guard !externalCaptureSource
+else { return }`) prevents native capture from ever starting again — both
+unconditional, for the life of the process. There is no per-screen/per-view
+scoping. Android's `SessionReplay.java` guards in `initialize()`/
+`startRecording()` are described the same way in
+`SESSION_REPLAY_NATIVE_TEST_SETUP.md` (same shape, not independently
+re-verified in source here).
+
+**Consequence:** Flutter's plugin calls `setSessionReplayExternalCaptureSource(true)`
+once, at `startAgent()` — which fires as soon as the Flutter engine
+initializes, whether Flutter is the whole app or just one embedded module in
+a native "add-to-app" navigation stack. Two blind spots result:
+
+1. **Native-only screens in a hybrid app get zero session replay from either
+   side.** Native capture is off globally (the switch above). Flutter capture
+   can't cover for it — the Dart render walker only walks the tree of a
+   mounted Flutter engine; it has no visibility into a sibling native
+   `UIViewController`/Activity screen that isn't hosting Flutter at all.
+2. **Native content embedded *inside* a Flutter screen** (PlatformViews —
+   maps, webviews, ads) **is also missing**, for the opposite reason — see
+   `SESSION_REPLAY_DECISIONS.md` §G3 (now updated with this finding plus a
+   proposed native-rasterization fix).
+
+**Both are the same class of problem — an opaque region needs independently-captured
+content composited into it — just in opposite directions.**
+
+**Found 2026-09-21: real internal prior art.** AppExp's
+[\[DACI\] Mobile SR — WebView Support Approach](https://newrelic.atlassian.net/wiki/spaces/APPEXP/pages/5587108409/DACI+Mobile+SR+WebView+Support+Approach)
+is deciding this exact problem for WebViews-in-native-SR — same wire format, same player,
+same team. Their proposed (pending approval, last edited 2026-06-01) direction, **"player-side
+stitching,"** has the agent emit two independent streams linked by a shared `slotId`, and the
+player joins them at view time. They rejected **"agent-side stitching"** (merging on-device) for
+the same ID-collision and per-session-cost reasons we reached independently. Their third option,
+**"API-side stitching,"** has the Blob API join streams at retrieval time.
+
+**Open — not yet decided (full write-up on the Confluence Open Decisions page):**
+- **Option A (recommended) — align with the DACI's player-side stitching.** Native gains a
+  pluggable recognizer (detects a Flutter-hosting view, as theirs would detect a WebView) plus a
+  generic slot/placeholder node; Flutter tags its stream with the matching slot id; the player
+  joins them. The global suppression switch goes away: native keeps walking every other view.
+  **Next step:** get both Flutter cases in front of the DACI's driver and approvers while
+  implementation details are open. The DACI defers "slotId generation, bridge layering, mapper
+  internals," so whether the mechanism is generic or WebView-only is still unsettled. A
+  WebView-only version won't cover Flutter.
+  - Perf cost to measure: native's walker keeps running even for a pure-Flutter app (to emit one
+    near-full-screen placeholder), where today it's fully off.
+- **Option B (fallback) — keep suppression global, document the limitation:** not safe for
+  add-to-app/hybrid deployments until A lands.
+- Also ask about **API-side stitching** for our case.
+- No DACI of our own — possibly none needed if we're folded into theirs.

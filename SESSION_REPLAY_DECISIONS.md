@@ -310,6 +310,55 @@ iOS "replace" code comment is stale. And a claimed `unmask` vs legacy
   box? Rasterizing arbitrary subtrees needs a `RepaintBoundary`/`PictureRecorder`
   pass (more work).
 
+  **Verified (2026-09-17): today it's already "placeholder box," by accident,
+  not by choice.** `ThingyRegistry.classify()` (`thingy_registry.dart`) has no
+  mapper for `RenderAndroidView`/`RenderUiKitView`; it falls through to the
+  generic `box` default. The walker still emits a correctly positioned/sized
+  `IRNode`, but styleless and childless — a silent blank rectangle where the
+  real native content was. Not a crash, not flagged anywhere — just missing.
+
+  **Why "add a thingy" can't fix this:** every existing thingy reads Dart-side
+  data Flutter already owns (`RenderParagraph.text`, `RenderDecoratedBox.decoration`,
+  etc.) — the semantic content exists as a plain property because Flutter's own
+  paint pipeline needs it to render. A PlatformView has none of that: the real
+  content is a native `View`/`UIView` hierarchy composited by an entirely
+  different rendering system, invisible to the Dart render tree. There's
+  nothing for a thingy to read.
+
+  **Proposed fix — a native "capture this view" API (plugin-native, not agent
+  work):** at capture time, call a plugin-native method (Swift/Kotlin in
+  `ios/newrelic_mobile` / `android/...` of *this* repo — no dependency on
+  `newrelic-ios-agent`/`newrelic-android-agent`) keyed by the PlatformView's
+  native `viewId`, which:
+  1. Screenshots just that view — iOS `UIView.drawHierarchy(in:afterScreenUpdates:)`
+     (uniform, since iOS PlatformViews are always true UIKit composition);
+     Android `PixelCopy`/`View.draw(canvas)` (needs a per-composition-mode
+     check — Texture Layer / Virtual Display / Hybrid Composition differ in
+     how cheaply pixels are reachable).
+  2. Returns the bytes over the existing MethodChannel.
+  3. Dart splices them in as a base64 `<img>` at that node's bounds — same
+     encoding path as G1 — **default-masked** (content unknown, could be
+     arbitrarily sensitive) and hash-cached (screenshotting is comparatively
+     expensive; must not run unconditionally on every capture tick).
+
+  The same question extends to **CustomPaint**: `RenderCustomPaint` *is*
+  Dart-owned (it has a `painter`), but replaying arbitrary custom drawing
+  isn't a thingy-shaped problem either — the paint commands are a `Canvas` op
+  stream, not semantic content. Likely wants the same rasterize-and-embed
+  treatment as PlatformViews, not a bespoke mapper.
+
+  **A cleaner alternative, symmetric with the hybrid-app fix in
+  `SESSION_REPLAY_NATIVE_ROADMAP.md` §11:** instead of blocking the frame
+  encode on an inline base64 `<img>`, the Dart walker could emit a generic
+  "content recorded elsewhere — correlate by slot id" placeholder node for
+  the PlatformView (mirroring the slot-id placeholder pattern verified in
+  §11), while the plugin-native screenshot call tags its output with that
+  same slot id. This decouples the screenshot's timing from the frame encode
+  (useful since screenshotting is comparatively expensive)
+  and reuses one correlation primitive for both directions of the
+  native/Flutter mixing problem — content outside Flutter (§11) and native
+  content inside Flutter (here) — rather than two unrelated mechanisms.
+
 ### H. Interaction fidelity (deferrable)
 
 - **H1. True scroll (rrweb `source=3`)**: today a scroll churns many
@@ -338,6 +387,71 @@ breakages (not session-replay-specific):
 
 These are committed on the branch; the team may want them as standalone PRs
 to `main`.
+
+### K. Performance / threading — **deferrable, Dart-only**
+
+- **K1. Offload the processor stage to a background isolate.** Verified
+  (2026-09-18): `SessionReplay.startSessionReplay`'s tick loop
+  (`session_replay.dart`) runs the entire pipeline — `RenderWalker.walk`,
+  `FrameProcessor`'s diff, and `FullSnapshotBuilder`/`IncrementalDiffGenerator`
+  encode, plus `jsonEncode` — synchronously on the main isolate, once per
+  tick (default 1/s). No `Isolate.spawn`/`compute()` anywhere in
+  `lib/src/session_replay/`.
+
+  The *walk* is unavoidably main-isolate for anyone — `RenderObject`s can't
+  be touched off the UI thread. An alternative Flutter session-replay
+  implementation's public source documents the same constraint on its own
+  walk step ("called on the main thread"). The difference is what happens
+  *after* the walk: that implementation hands the raw snapshot to a
+  persistent background isolate for the wireframe-build/serialize step
+  (confirmed by inspecting its public source — see
+  `SESSION_REPLAY_NATIVE_ROADMAP.md` §11's research trail); ours does that
+  step inline, on the main isolate, every tick.
+
+  **Current risk is low but unmeasured at scale.** At the baseline in §1
+  (~190 nodes, 1.8ms p95 iOS / ~3.6ms Android), this is small against a
+  16.67ms frame budget and fires once per second, not every frame — unlikely
+  to be visible today. Unmeasured: screens with far more nodes (long lists,
+  deep trees), where the diff+encode+JSON cost scales up and could start
+  eating a meaningful slice of that one frame's budget each second — a
+  periodic micro-stutter, worse on low-end devices.
+
+  **Recommendation:** move the diff/encode/JSON stage (not the walk) to a
+  persistent background isolate, mirroring that same pattern. The `IRNode`
+  tree the walk produces is plain data (bounds, strings, style, children) —
+  should cross an isolate boundary cleanly. Deferred until the scaling case
+  is actually measured; this is a known *unverified risk*, not a known
+  problem today.
+
+### L. Capture tree choice — RenderObject vs Element tree (open, revisit-worthy)
+
+- **L1.** We walk the `RenderObject` tree (§2.1); an alternative Flutter
+  session-replay implementation walks the `Element` tree instead, matching
+  on the real widget instance (`element.widget`) rather than the concrete
+  `RenderObject` subtype. This wasn't a deliberated sub-choice when §2.1 was
+  decided — "render-tree walk" was compared against native-capture/
+  screenshot/semantics-tree as the four top-level options; which *Flutter*
+  tree to walk within that choice was never itemized.
+- **What Element-tree access would fix:** the exact problem
+  `SESSION_REPLAY_MASKING.md`'s marker mechanism had to work around — "no
+  RenderObject→Element back-pointer in release" — is native to
+  RenderObject-tree walking. Element-tree walking has that data for free
+  (`element.widget`), and additionally exposes full widget-level properties
+  never present on a RenderObject (that implementation's Material-widget
+  recorder reads `Material.elevation`/`surfaceTintColor` directly —
+  properties `RenderPhysicalShape` doesn't carry).
+- **What it would cost:** the Element tree is denser (every composing/wrapper
+  widget gets a node, most contributing nothing visual) — more traversal
+  overhead per frame; and geometry still has to come from the associated
+  `RenderObject` when one exists, so Element-tree walking doesn't remove the
+  RenderObject dependency, it adds a second tree on top of it.
+- **Not a blocking question.** Our marker-RenderObject workaround
+  (`RenderNRPrivacy`) already ships and works; this is a "would a rewrite buy
+  us enough" question, not something gating current work. Worth revisiting
+  only if a future capability specifically needs widget-level data no
+  RenderObject carries — e.g. recognizing named Material/Cupertino
+  components as first-class types rather than by their generic backing
+  RenderObject.
 
 ---
 

@@ -6,9 +6,16 @@ agents instead of the released binaries. **Everything in "Test-only scaffolding"
 below must be reversed before merging.** The "Real changes to keep" are the
 actual feature work.
 
+> **Updated 2026-09-28: the example now builds against the `-v2` agent worktrees**
+> (both agent branches ported onto current `develop`). Paths and versions below
+> refer to the v2 setup. The original repos (`newrelic-ios-agent`,
+> `newrelic-android-agent`) still hold the old `feature/session-replay-flutter-ingest`
+> branches and their old build artifacts.
+
 ## Real changes to KEEP (the deliverable — do NOT revert)
 
-- **iOS agent** repo `newrelic-ios-agent`, branch `feature/session-replay-flutter-ingest`:
+- **iOS agent** worktree `newrelic-ios-agent-sr-v2`, branch `feature/session-replay-flutter-ingest-v2`
+  (on `origin/develop` `94ae898c`):
   source edits adding the public APIs — `Agent/Public/NewRelic.{h,m}`,
   `Agent/General/NewRelicAgentInternal.{h,m}`,
   `Agent/SessionReplay/SessionReplayManager.swift`. (These become the agent PR.)
@@ -19,11 +26,12 @@ actual feature work.
     `NewRelic` + `NewRelicAgentInternal`, and `externalCaptureSource` on
     `SessionReplayManager` (gates `start()` to skip the native capture loop so a
     Flutter app's opaque FlutterView isn't recorded as blank frames).
-- **Android agent** repo `newrelic-android-agent`, branch `develop` (version 7.7.7):
+- **Android agent** worktree `newrelic-android-agent-sr-v2`, branch
+  `feature/session-replay-flutter-ingest-v2` (on `origin/develop` `33321892`; published as `7.8.3-flutter-sr`):
   - `agent/.../sessionReplay/SessionReplay.java`: `externalCaptureSource` flag +
     setter + guards in `initialize()`/`startRecording()` (skip native view/touch
     capture); `onSessionRestarted()` (reset isFirstChunk); attribute-owning
-    `recordSessionReplayEvents(String)` (full-only gate).
+    `recordSessionReplayEvents(String)` (gate `!= off`).
   - `agent/.../NewRelic.java`: public `recordSessionReplayEvents` +
     `setSessionReplayExternalCaptureSource`. (These become the Android agent PR.)
 - **Flutter plugin** repo `newrelic-flutter-agent`, branch `feature/session-replay`:
@@ -46,30 +54,40 @@ actual feature work.
    - Applied: `flutter config --no-enable-swift-package-manager`
    - **Reverse:** `flutter config --enable-swift-package-manager`
 2. **Example Podfile `:path` override** — `example/ios/Podfile` has:
-   `pod 'NewRelicAgent', :path => '/Users/diegomartinez/desktop/newrelic/newrelic-ios-agent'`
+   `pod 'NewRelicAgent', :path => '/Users/diegomartinez/desktop/newrelic/newrelic-ios-agent-sr-v2'`
    - **Reverse:** remove that line (`git checkout example/ios/Podfile`), then
      `cd example/ios && pod install` (or `pod deintegrate && pod install`).
-3. **iOS agent local build artifacts** (in `newrelic-ios-agent`, all untracked):
+3. **iOS agent local build artifacts** (in `newrelic-ios-agent-sr-v2`, all untracked; the old
+   repo `newrelic-ios-agent` has the same set from the previous build):
    - `NewRelic.xcframework` (staged at repo root — what the podspec vendors)
    - `build/` (contains `NewRelic.xcframework`, `iphoneos/`, `iphonesimulator/`)
    - `dd_sim/` (scratch DerivedData from the simulator build)
    - `build.out` / `build_sim.out` logs
-   - **Reverse:** `cd /Users/diegomartinez/desktop/newrelic/newrelic-ios-agent && rm -rf NewRelic.xcframework build dd_sim build.out build_sim.out`
+   - **Reverse:** `cd /Users/diegomartinez/desktop/newrelic/newrelic-ios-agent-sr-v2 && rm -rf NewRelic.xcframework build dd_sim build.out build_sim.out`
+     (and the same in `newrelic-ios-agent` for the old build). The fresh worktree also needed
+     `git submodule update --init --recursive` before building.
 4. **Example CocoaPods state** — `example/ios/Podfile.lock` + `Pods/` now reference
    the local agent. Regenerated to normal once #1 and #2 are reversed + `flutter
    clean` + `pod install`.
 5. **Android: local agent via mavenLocal** (Android equivalent of the iOS `:path`):
-   - Published: `cd newrelic-android-agent && ./gradlew publishToMavenLocal` (agent 7.7.7 → `~/.m2`)
+   - Published: `cd newrelic-android-agent-sr-v2 && ./gradlew :agent:publishToMavenLocal -Pnewrelic.agent.version=7.8.3-flutter-sr -x test`
+     (→ `~/.m2`). Publish **only `:agent`**: the root `publishToMavenLocal` also builds
+     `:plugins:gradle`, whose Groovy compile fails on JDK 21 ("Unsupported class file major version
+     65"). A distinct version is used so we don't overwrite the `7.8.3-SNAPSHOT` already in `~/.m2`.
    - `example/android/build.gradle`: added `mavenLocal()` to `allprojects.repositories`
-     + `configurations.all { resolutionStrategy { force '...:android-agent:7.7.7' } }`
+     + `configurations.all { resolutionStrategy { force '...:android-agent:7.8.3-flutter-sr' } }`
      (overrides the NR gradle plugin's 7.7.5 pin).
    - **Reverse:** `git checkout example/android/build.gradle`; optionally
-     `rm -rf ~/.m2/repository/com/newrelic/agent/android/android-agent/7.7.7`.
+     `rm -rf ~/.m2/repository/com/newrelic/agent/android/android-agent/{7.7.7,7.8.3-flutter-sr}`.
+6. **Agent worktrees** — `newrelic-ios-agent-sr-v2` / `newrelic-android-agent-sr-v2`.
+   - **Reverse (only after the branches are pushed or no longer needed):**
+     `git worktree remove ../newrelic-<platform>-agent-sr-v2` from each original repo.
 
 ## How the local agent was built (simulator-only, no signing)
 
 ```sh
-cd /Users/diegomartinez/desktop/newrelic/newrelic-ios-agent   # on feature/session-replay-flutter-ingest
+cd /Users/diegomartinez/desktop/newrelic/newrelic-ios-agent-sr-v2   # on feature/session-replay-flutter-ingest-v2
+git submodule update --init --recursive   # fresh worktree only
 xcodebuild -configuration Release -scheme Agent-iOS -sdk iphonesimulator \
   -derivedDataPath ./dd_sim clean build BUILD_LIBRARIES_FOR_DISTRIBUTION=YES CODE_SIGNING_ALLOWED=NO
 xcodebuild -create-xcframework \
@@ -84,6 +102,6 @@ cp -R build/NewRelic.xcframework ./NewRelic.xcframework   # podspec vendors this
 flutter config --enable-swift-package-manager
 cd /Users/diegomartinez/Desktop/newrelic/newrelic-flutter-agent
 git checkout example/ios/Podfile example/android/build.gradle
-rm -rf /Users/diegomartinez/desktop/newrelic/newrelic-ios-agent/{NewRelic.xcframework,build,dd_sim,build.out,build_sim.out}
+rm -rf /Users/diegomartinez/desktop/newrelic/newrelic-ios-agent{,-sr-v2}/{NewRelic.xcframework,build,dd_sim,build.out,build_sim.out}
 cd example && flutter clean && flutter pub get && cd ios && pod install
 ```
