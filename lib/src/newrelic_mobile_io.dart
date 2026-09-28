@@ -402,11 +402,16 @@ class NewrelicMobile {
   int _srBatchBytes = 0;
   static const int _srMaxBatchBytes = 600 * 1024; // conservative pre-gzip cap
   Timer? _srFlushTimer;
+  // True from capture start until the run's first Meta is enqueued. The rrweb
+  // player rejects a chunk that doesn't start with Meta, and touch capture can
+  // emit before the first tick, so anything earlier is dropped.
+  bool _srAwaitingMeta = false;
 
   _SrUploadMode _srUploadMode = _SrUploadMode.fullImmediate;
   SessionReplayErrorBuffer? _srErrorBuffer;
   static const int _srErrorWindowMs = 15000; // match the native 15 s buffer
   static const int _srErrorFullSnapshotIntervalMs = 10000; // < window
+  static const int _rrwebTypeMeta = 4;
 
   /// Capture sink: enqueue one rrweb event. Wire as the `onEvent` of
   /// `SessionReplay.startSessionReplay` / `startTouchCapture`.
@@ -423,6 +428,10 @@ class NewrelicMobile {
       return;
     }
     // fullImmediate: batch + size-capped flush.
+    if (_srAwaitingMeta) {
+      if ((json['type'] as num?)?.toInt() != _rrwebTypeMeta) return;
+      _srAwaitingMeta = false;
+    }
     final int approxBytes = jsonEncode(json).length;
     if (_srBatch.isNotEmpty && _srBatchBytes + approxBytes > _srMaxBatchBytes) {
       _flushSessionReplayBatch();
@@ -476,6 +485,7 @@ class NewrelicMobile {
       _srUploadMode = _SrUploadMode.fullImmediate;
       _srErrorBuffer = null;
     }
+    _srAwaitingMeta = !errorMode;
     _srBatch.clear();
     _srBatchBytes = 0;
     SessionReplay.startSessionReplay(
@@ -499,12 +509,14 @@ class NewrelicMobile {
     _srBatchBytes = 0;
     _srErrorBuffer = null;
     _srUploadMode = _SrUploadMode.fullImmediate;
+    _srAwaitingMeta = false;
   }
 
   @visibleForTesting
   void debugStartSessionReplayErrorBuffering() {
     _srUploadMode = _SrUploadMode.errorBuffering;
     _srErrorBuffer = SessionReplayErrorBuffer(windowMs: _srErrorWindowMs);
+    _srAwaitingMeta = false;
     _srBatch.clear();
     _srBatchBytes = 0;
   }
@@ -513,6 +525,7 @@ class NewrelicMobile {
   void debugSetSessionReplayFullImmediate() {
     _srUploadMode = _SrUploadMode.fullImmediate;
     _srErrorBuffer = null;
+    _srAwaitingMeta = true;
     _srBatch.clear();
     _srBatchBytes = 0;
   }
@@ -520,6 +533,9 @@ class NewrelicMobile {
   @visibleForTesting
   void debugEnqueueSessionReplayJson(Map<String, dynamic> json) =>
       _enqueueSessionReplayJson(json);
+
+  @visibleForTesting
+  void debugFlushSessionReplayBatch() => _flushSessionReplayBatch();
 
   @visibleForTesting
   String get debugSrUploadMode =>

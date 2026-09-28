@@ -22,6 +22,11 @@ void main() {
       {'type': 2, 'timestamp': ts, 'data': <String, dynamic>{}};
   Map<String, dynamic> inc(int ts) =>
       {'type': 3, 'timestamp': ts, 'data': <String, dynamic>{'source': 0}};
+  Map<String, dynamic> touch(int ts) => {
+        'type': 3,
+        'timestamp': ts,
+        'data': <String, dynamic>{'source': 2, 'type': 7, 'x': 1.0, 'y': 1.0}
+      };
 
   List<MethodCall> srCalls() =>
       logs.where((c) => c.method == 'recordSessionReplayEvents').toList();
@@ -93,6 +98,62 @@ void main() {
     NewrelicMobile.instance.recordError(Exception('two'), StackTrace.current);
     await settle();
     expect(srCalls(), isEmpty);
+  });
+
+  // The rrweb player rejects a chunk whose first event isn't Meta. Touch
+  // capture starts alongside frame capture, so a touch can arrive before the
+  // first tick emits Meta + FullSnapshot.
+  test('full mode: a touch before the first Meta does not lead the chunk',
+      () async {
+    NewrelicMobile.instance.debugSetSessionReplayFullImmediate();
+    NewrelicMobile.instance.debugEnqueueSessionReplayJson(touch(999));
+    NewrelicMobile.instance.debugEnqueueSessionReplayJson(meta(1000));
+    NewrelicMobile.instance.debugEnqueueSessionReplayJson(full(1001));
+    NewrelicMobile.instance.debugEnqueueSessionReplayJson(touch(1002));
+    NewrelicMobile.instance.debugFlushSessionReplayBatch();
+    await settle();
+
+    final sr = srCalls();
+    expect(sr, hasLength(1));
+    final payload = jsonDecode(
+        (sr.first.arguments as Map)['eventsJSON'] as String) as List;
+    expect(payload.first['type'], 4, reason: 'chunk must start with Meta');
+    expect(payload.map((e) => e['timestamp']).toList(), [1000, 1001, 1002],
+        reason: 'pre-Meta touch dropped; later touches kept');
+  });
+
+  test('full mode: events after the first Meta are never dropped', () async {
+    NewrelicMobile.instance.debugSetSessionReplayFullImmediate();
+    NewrelicMobile.instance.debugEnqueueSessionReplayJson(meta(1000));
+    NewrelicMobile.instance.debugEnqueueSessionReplayJson(full(1001));
+    NewrelicMobile.instance.debugFlushSessionReplayBatch();
+    await settle();
+    logs.clear();
+
+    // Next chunk legitimately starts with incrementals.
+    NewrelicMobile.instance.debugEnqueueSessionReplayJson(touch(2000));
+    NewrelicMobile.instance.debugEnqueueSessionReplayJson(inc(2001));
+    NewrelicMobile.instance.debugFlushSessionReplayBatch();
+    await settle();
+
+    final payload = jsonDecode(
+        (srCalls().single.arguments as Map)['eventsJSON'] as String) as List;
+    expect(payload.map((e) => e['timestamp']).toList(), [2000, 2001]);
+  });
+
+  test('error→full transition keeps forwarding without waiting for a Meta',
+      () async {
+    NewrelicMobile.instance.debugStartSessionReplayErrorBuffering();
+    NewrelicMobile.instance.debugEnqueueSessionReplayJson(meta(1000));
+    NewrelicMobile.instance.debugEnqueueSessionReplayJson(full(1001));
+    NewrelicMobile.instance.recordError(Exception('boom'), StackTrace.current);
+    await settle();
+    logs.clear();
+
+    NewrelicMobile.instance.debugEnqueueSessionReplayJson(inc(1500));
+    NewrelicMobile.instance.debugFlushSessionReplayBatch();
+    await settle();
+    expect(srCalls(), hasLength(1));
   });
 
   test('full mode: recordError does not upload a replay chunk', () async {
