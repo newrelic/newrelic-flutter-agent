@@ -82,6 +82,20 @@ actual feature work.
 6. **Agent worktrees** — `newrelic-ios-agent-sr-v2` / `newrelic-android-agent-sr-v2`.
    - **Reverse (only after the branches are pushed or no longer needed):**
      `git worktree remove ../newrelic-<platform>-agent-sr-v2` from each original repo.
+7. **Hybrid-app Option C PoC (2026-09-29)** — see `SESSION_REPLAY_NATIVE_ROADMAP.md` §11.
+   - Example app (uncommitted): `HybridCaptureToggleDemoScreen` + autorun in `lib/main.dart`,
+     `initialRoute: 'hybridtoggle'` (normally `'pageone'`), the `hybrid_poc` channel and native
+     screens in `ios/Runner/AppDelegate.swift`, `android/.../MainActivity.kt`,
+     `NativeScreenActivity.kt`, and its `AndroidManifest.xml` entry.
+     **Reverse:** `git checkout` those files; delete `NativeScreenActivity.kt`.
+   - Plugin (committed, test-only): the `debug*` Dart hooks in `newrelic_mobile_io.dart`
+     (`6d31c6d`, `dc8975e`) and the `setSessionReplayExternalCaptureSource` / `recordReplay` /
+     `pauseReplay` channel cases in both native plugin files. Remove before a real PR.
+   - Agent worktrees (committed on the local `-v2` branches, DO NOT MERGE): iOS `d7a18e05`,
+     Android `7bf8f362` — bidirectional `externalCaptureSource` + `HYBRID-POC` log markers.
+     **Reverse:** `git revert` those commits (or drop them) before any agent PR.
+   - Android gotcha: on the first launch after an uninstall no replay uploads at all
+     ("SessionReplayDataReporter not initialized"); relaunch without reinstalling (roadmap §11).
 
 ## How the local agent was built (simulator-only, no signing)
 

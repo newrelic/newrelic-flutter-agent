@@ -217,6 +217,15 @@ errors**, since Dart `recordError` → `MobileHandledException`) + `CrashSession
   (`externalCaptureSource` / `setSessionReplayExternalCaptureSource`) is a
   single global, process-lifetime switch, not scoped to "a Flutter view is
   currently on screen." See §11.
+- **Both — hybrid apps, Option C (PoC-proven 2026-09-29, §11):** would you accept making
+  `externalCaptureSource` bidirectional (true = upload native's segment + stop; false =
+  restart native capture in the config-derived mode, never changing the mode)? iOS also:
+  keep `handleSessionReplayConfigurationUpdate`'s re-start from resuming native capture on
+  a Flutter screen.
+- **Android — regression (not Flutter-specific):** `PayloadController` only creates the SR
+  reporter at startup when SR is already enabled in the persisted config (`68a4d31b`), so
+  the first launch after install uploads no replay at all. Create it when `/connect`
+  enables SR?
 
 ---
 
@@ -236,6 +245,12 @@ errors**, since Dart `recordError` → `MobileHandledException`) + `CrashSession
 4a. ✅ **Agent branches ported to current `develop`** (2026-09-28) — see §1 and Repos. Example app
    switched to the v2 worktrees (`SESSION_REPLAY_NATIVE_TEST_SETUP.md`).
 4b. ✅ **Meta-first fix** (§7.5). 107 SR tests green.
+4c. ✅ **Hybrid-app Option C PoC** (2026-09-29) — native↔Flutter capture handoff with real
+   native screens, player-verified on both platforms (§11). Next: pick a detection signal,
+   and raise the required agent changes (bidirectional `externalCaptureSource`,
+   config-derived resume) with the agent teams alongside Option A.
+4d. **Report the Android reporter regression** (`68a4d31b`: no SR uploads on the first launch
+   after install, native included — §11) to the Android agent team.
 5. **DEFERRED — config poll → push callback + test-harness fix.** `startAgent`'s SR config poll
    (`_initSessionReplayFromNativeConfig`) landed `getSessionReplayConfiguration` in the shared
    `methodCalLogs` (commit `650aeb7`), turning **14 `"agent should start"` tests red** (regression, since
@@ -320,183 +335,98 @@ the same ID-collision and per-session-cost reasons we reached independently. The
 - **Option B (fallback) — keep suppression global, document the limitation:** not safe for
   add-to-app/hybrid deployments until A lands.
 - Also ask about **API-side stitching** for our case.
-- **Option C (new, 2026-09-29) — dynamically toggle capture source, for Gap 1 only.**
-  Instead of a global one-way switch, let the plugin flip `externalCaptureSource`
-  back and forth as the app moves between native-only and Flutter screens, so
-  native capture resumes for native-only screens instead of staying off for the
-  rest of the process. **Does not apply to Gap 2** (PlatformView-in-Flutter) —
-  that's simultaneous partial-screen content, not sequential whole-screen
-  navigation, and toggling can't composite two things shown at once. Scoped
-  narrower than Option A on purpose; a self-contained per-agent alternative that
-  doesn't need the DACI's mechanism or cross-team alignment to land.
+- **Option C — hand capture between native and Flutter as the user navigates (Gap 1
+  only). PROVEN IN THE POC on both platforms, player-verified (2026-09-29).** Instead of
+  a one-way global switch, native capture runs while a native-only screen is showing
+  and Flutter capture runs while a Flutter screen is showing, within one session. Does
+  **not** address Gap 2 (PlatformViews-in-Flutter): that's simultaneous partial-screen
+  content, which only compositing (Option A) can solve. Self-contained per agent; no
+  DACI dependency.
 
-  **Same session, not two.** Toggling doesn't touch session identity
-  (background-timeout / 4-hour restart / `setUserId` are the only rollover
-  triggers) — a native → Flutter → native sequence stays one session, with
-  content produced by different sides at different times within it.
+  **What was run** (plugin `feature/session-replay` + the `-v2` agent worktrees, staging,
+  iPhone 16 sim + Pixel 8 emulator; driven by an autorun PoC screen in the example app):
 
-  **Doesn't work today — verified in source (2026-09-29):**
-  - iOS (`SessionReplayManager.swift:47`): `externalCaptureSource`'s `didSet`
-    only acts on `true` (`stop()` if running). Setting it back to `false` does
-    nothing by itself — nothing re-invokes `start()`. The only public path to
-    resume is `manualRecordReplay()` (backing `NewRelic.recordReplay()`), which
-    forces `.full` regardless of the session's actual sampled mode.
-  - Android (`SessionReplay.java:92`): `setExternalCaptureSource` just sets a
-    raw `AtomicBoolean`, no side effects at all — doesn't even stop capture
-    immediately when flipped `true` mid-session (only checked at
-    `initialize()`/`startRecording()`), unlike iOS's proactive `didSet`.
-  - `NewRelic.recordReplay()`/`pauseReplay()` already exist as public APIs on
-    both platforms, but they're a different feature (a developer manually
-    forcing replay on/off for the whole session) with real side effects for our
-    purpose: force `.full` (ignoring sampling), and on Android trigger an
-    immediate harvest + clear the working file. Repurposing them means
-    accepting those side effects, not a clean "resume in whatever mode was
-    already active."
-  - **Conclusion: making the switch actually bidirectional needs new agent-side
-    work on both platforms** — this isn't something the plugin can do today by
-    calling existing APIs differently.
+  | Run | What it tested | Session | Result |
+  | --- | --- | --- | --- |
+  | Step 0, no resync | Existing public APIs (`externalCaptureSource=false` → `recordReplay()` → `pauseReplay()` → `true`) mid-session, no native screen | iOS `92195609-39A3-4C26-97D7-C15B044B5905` | Same session throughout. Native restarted and uploaded, but **the replay went blank at the handoff (~14s) and never recovered** |
+  | Step 0 + resync | Same, plus a fresh Flutter Meta + FullSnapshot after native stops | iOS `6EFDAA40-CD42-4B5D-9250-7846AACFA0B3` | **Recovered exactly at the resync (~23s)** |
+  | Step 1 | Real native screen (UIKit VC / Android `Activity`, no Flutter) presented over Flutter, two round trips, patched agents (below) | iOS `4F6A10A8-4BD3-4FE3-A366-EB1288F5A4B8`, Android `45402127-3d34-4b20-b027-02d9be2459e2` | **Works on both**: Flutter → native screen (ticks counting) → Flutter → native → Flutter |
 
-  **Step 0 PoC actually run (2026-09-29) — plugin wiring + instrumented `-v2`
-  agent worktrees, iPhone 16 sim + Pixel 8 emulator, staging.** Added
-  `debugSetSessionReplayExternalCaptureSource`/`debugRecordReplay`/
-  `debugPauseReplay` to the plugin (Dart + both native handlers) and an
-  autorun PoC screen in the example app that calls, mid-session: suppress OFF
-  → `recordReplay()` → (10s of visible content changes) → `pauseReplay()` →
-  suppress back ON. Also added temporary `NSLog`/`Log.e` markers directly in
-  each `-v2` agent worktree (native capture start/tick/harvest — see the
-  worktrees' own diffs; not part of any real PR) since `NRLOG_AGENT_DEBUG`
-  output is throttled after repeated relaunches (the documented gotcha) and
-  the goal was to see past that, not to ship these markers.
-  - **Confirmed on both platforms: the session id never changed** across all
-    four calls — "same session, not two" is no longer just a design claim.
-  - **iOS: the toggle sequence actually works, by accident.**
-    `manualRecordReplay()` unconditionally calls `start()` (its only guards
-    are `externalCaptureSource` and `isRunning()`, not the recording mode),
-    so once `externalCaptureSource` was flipped `false`, `recordReplay()`
-    genuinely restarted native's own capture timer: 10 `sessionReplayTick`s
-    fired (one per second), each calling `sessionReplay.takeFrame()` against
-    the real (opaque, Flutter-hosting) window. `pauseReplay()`'s explicit
-    `harvest()` call then produced a real native-own-capture upload — 2
-    frames, `isFirstChunk=false` (correctly reading the *shared*
-    `sessionReplay.isFirstChunk` state Flutter's own uploads had already
-    advanced) — and a real HTTP POST to `.../mobile/blobs` went out
-    (confirmed via os_log network events, ~2ms after the enqueue log),
-    interleaved with Flutter's own uploads continuing throughout on their
-    normal ~1s cadence, no crash.
-  - **Android: the same sequence does NOT resume native capture — a second,
-    independent gap, not just "no side effects on the flag."**
-    `AndroidAgentImpl.recordReplay()` branches on the *current
-    `SessionReplayMode`*, and its `case FULL:` branch is a documented
-    intentional no-op ("Already in FULL mode, idempotent success") that never
-    calls `SessionReplay.startRecording()` again. Since Flutter's own ingest
-    already has the session in `FULL` by the time our PoC runs,
-    `recordReplay()` returns `true` but never re-enters `startRecording()` —
-    so it can't pick up a just-flipped `externalCaptureSource`, regardless of
-    the flag's own lack of side effects. Confirmed empirically: on iOS the
-    `start() proceeding` / `sessionReplayTick` / `NATIVE-OWN-CAPTURE upload`
-    markers all fired; on Android, after the same sequence, only the
-    Flutter-bridge markers fired — no second `startRecording()` call, no
-    `onFrameTaken`, no native-own-capture upload.
-  - **Checked in the NR1 player (2026-09-29) — it breaks, as predicted.**
-    Session `92195609-39A3-4C26-97D7-C15B044B5905` plays for 31 seconds total
-    but goes blank after ~second 14 and never recovers, even though Flutter
-    kept forwarding real content (and uploading it — confirmed via the
-    `FLUTTER-BRIDGE upload` markers) for the rest of the session. ~Second 14
-    lines up with when native's own capture actually started ticking after
-    `recordReplay()` (a few seconds before its harvest went out at
-    `pauseReplay()`). No forced Meta+FullSnapshot resync was implemented for
-    this PoC (deliberately — this run tests the unmitigated worst case), so
-    this is exactly the id-collision/no-resync failure predicted below, now
-    confirmed empirically rather than just reasoned about: **naively
-    interleaving a native-own-capture chunk into a Flutter-forwarded stream,
-    with no coordinating resync, breaks the replay from that point on.** This
-    doesn't kill Option C — it confirms the "forced resync at every handoff"
-    requirement below is load-bearing, not optional, and that requirement is
-    untested (a follow-up PoC run with the resync actually implemented is the
-    natural next step before any further Option C investment).
+  **Why the unmitigated version breaks:** native's segment leads with its own Meta +
+  FullSnapshot, which replaces the player's DOM. Later Flutter incrementals reference
+  nodes that no longer exist, so the player ignores them until Flutter sends a new base.
+  **So every handoff back to Flutter must start with a fresh Flutter Meta + FullSnapshot.**
+  (In the Step 0 runs native was snapshotting the opaque Flutter surface, so its own
+  segment was blank; with a real native screen it renders correctly.)
 
-  **If that work were done, requirements + risks:**
-  - **Forced resync at every handoff.** Native's view-tree ids and Flutter's
-    rrweb ids are independent id spaces; resuming and incrementally diffing
-    against whichever side was showing before would let ids collide. Fix:
-    force a fresh Meta+FullSnapshot on the side coming on (same mechanism as
-    session-reset today) and flush the other side's pending batch first. Not a
-    blocker, just a requirement — and it means every toggle is a hard resync,
-    not a cheap diff, unlike Option A where neither side's tree ever needs to
-    resync because of the other's presence.
-  - **Cost if the app bounces between native/Flutter frequently** (e.g. a tab
-    bar alternating screen types) — a full resync per switch, materially more
-    expensive than Option A's steady-state incrementals.
-  - **A short blind window at the handoff** — stopping one side and starting
-    the other isn't atomic. Bounded, likely comparable to existing 1fps
-    sampling gaps.
-  - **Detection signal — the real open question, spectrum from cheap to robust:**
-    1. *Explicit host-app API* (cheapest): ask the customer to call something
-       like `NewrelicMobile.instance.setFlutterForeground(bool)` on every
-       transition themselves. Zero detection engineering, but pushes
-       correctness onto every hybrid-app customer, instrumented per
-       transition — exactly the kind of silent, easy-to-miss failure mode
-       already flagged as the worst case (no crash, just wrong/missing
-       replay).
-    2. *Android `ActivityLifecycleCallbacks` instanceof-check* (native platform
-       code in this repo, not the agent): at `onActivityResumed`, check whether
-       the foreground `Activity` is `FlutterActivity`/`FlutterFragmentActivity`.
-       Cheap, no agent-team dependency — but only catches the full-screen
-       `FlutterActivity` pattern; a `FlutterFragment` embedded non-full-screen
-       inside a native `Activity` isn't caught by this at all. No equivalent on
-       iOS without the host app forwarding its `FlutterViewController`'s
-       `viewDidAppear`/`viewWillDisappear` to the plugin — needs host
-       cooperation many add-to-app integrations won't naturally provide.
-    3. *Reuse Option A's recognizer* (most robust, and not wasted work even if
-       Option A is chosen instead): the native agent's own view-walker already
-       inspects the real window/view hierarchy every capture tick (that's how
-       it decides what to capture) — it implicitly already knows whether a
-       Flutter-hosting view is currently attached to the visible window. If
-       Option A's recognizer gets built to emit a placeholder node, the exact
-       same recognizer could also fire a native→plugin callback
-       ("Flutter view attached/detached") for Option C to consume — same
-       primitive, two different uses (spatial compositing vs. temporal
-       handoff). Means Option A's foundational agent work isn't wasted even if
-       C is what actually ships for Gap 1.
+  **What Option C needs from each agent** (all verified by the Step 1 run; implemented as
+  test-only patches in the `-v2` worktrees, iOS `d7a18e05`, Android `7bf8f362`, marked
+  DO NOT MERGE):
+  1. **A bidirectional `externalCaptureSource`.** `true` = upload native's pending segment
+     immediately, then stop native capture. `false` = restart native capture in the
+     current recording mode. **The recording mode must never change**, because it also
+     gates Flutter's ingest.
+  2. **iOS: resume in the config-derived mode** (`determineRecordingMode`), the same
+     source as the ingest gate. The manager's own `sessionReplayMode` stays `.off` until
+     the first harvest connect (~1 min after launch), so resuming from it silently does
+     nothing.
+  3. **Plugin/Dart: suspend Flutter capture while native is showing, resume with a fresh
+     base.** Plugin `dc8975e` (`debugSuspend/Resume/ResyncSessionReplayCapture`). The
+     order that worked: suspend Flutter → present native screen → native capture on →
+     native screen closes → native capture off (agent uploads its segment) → resume
+     Flutter. Native capture only starts once the native screen is showing, so its first
+     frame isn't of the Flutter surface.
 
-  **Comparison for Gap 1 only:**
+  **Why the existing public APIs don't work** (`NewRelic.recordReplay()`/`pauseReplay()`):
+  - iOS: `externalCaptureSource=false` alone never restarts capture. `recordReplay()`
+    does restart it, but forces FULL regardless of sampling.
+  - Android: `recordReplay()`'s FULL branch is an intentional no-op (never re-enters
+    `startRecording()`), and **`pauseReplay()` sets the shared mode to OFF, which drops
+    every Flutter upload for the rest of the session** (observed).
 
-  | | Option A | Option C |
+  **Platform facts found along the way:**
+  - **Android native capture is draw-triggered** (`ViewTreeObserver.OnDrawListener`), so
+    it never captures a Flutter screen (Flutter's rendering doesn't trigger a view-tree
+    draw; zero draws in 10s), but captures native screens normally. That's all Option C
+    needs.
+  - iOS native capture is timer-triggered (1 s) and walks the window, so on a Flutter
+    screen it captures the opaque surface: it must never run while Flutter is showing.
+  - iOS re-runs `sessionReplayStart` on every harvest connect
+    (`NRMAHarvester.handleSessionReplayConfigurationUpdate`). Harmless while suppressed,
+    but a real toggle must make sure this can't start native capture on a Flutter screen.
+  - **Upstream Android regression (not Flutter-specific):** `PayloadController` only
+    creates the SR reporter at agent startup, and only if SR is already enabled in the
+    persisted config (`68a4d31b`, 2026-09-03, R8 tree-shaking). On the first launch
+    after install, `/connect` enables SR but the reporter is never created, so **no
+    replay uploads at all, native included** ("SessionReplayDataReporter not
+    initialized" ×17 in the PoC). Report to the Android agent team.
+
+  **Still open:**
+  - **Detection signal.** Every handoff in the PoC was triggered by the app. A real
+    implementation needs to know when a native-only screen replaces Flutter. Options,
+    cheapest to most robust: (1) an explicit host-app API (pushes correctness onto
+    every customer); (2) Android `ActivityLifecycleCallbacks` checking for
+    `FlutterActivity`, which misses `FlutterFragment` inside a native `Activity`, with
+    no clean iOS equivalent; (3) native's own view walker recognizing a Flutter-hosting
+    view, the same recognizer Option A needs, so that work isn't wasted either way.
+  - **Cost:** a full Flutter snapshot on every return to Flutter; frequent switching
+    (e.g. a tab bar mixing native and Flutter tabs) multiplies it. Not measured.
+  - **A short blind window** at each handoff (stop one side, start the other). Not
+    visible in the player at 1 fps.
+  - **Android: Flutter uploads were sparser than expected after resume.** Pre-existing
+    (seen in Step 0 too), no visible effect in the player; not investigated.
+
+  **Option A vs Option C, for Gap 1:**
+
+  | | Option A (slot stitching) | Option C (capture handoff) |
   | --- | --- | --- |
-  | Also fixes Gap 2 (PlatformViews)? | Yes | No |
-  | Needs the DACI / cross-team alignment | Yes | No (self-contained per agent) |
-  | Steady-state resync cost | None (never resyncs due to the other side) | Full resync every handoff |
-  | Detection signal | Built into the recognizer (native always walks) | Needs a signal (spectrum above); weakest option pushes it onto customers |
-  | Agent-team work | New recognizer + placeholder node type + player changes | Make the existing switch bidirectional + mode-correct on both platforms |
+  | Status | Design only | **Proven in the PoC, both platforms** |
+  | Also fixes Gap 2 (PlatformViews) | Yes | No |
+  | Needs the DACI / player changes | Yes | No |
+  | Cost at each native↔Flutter switch | None | Full Flutter resync |
+  | Detection signal | Built into the recognizer | Needed (see above) |
+  | Agent-team work | Recognizer + placeholder node + player | Bidirectional flag + mode-correct resume |
 
-  **Proposed as a POC experiment, not yet run.** The mechanics (does a
-  same-session stream that mixes native-produced and Flutter-produced rrweb,
-  with a forced resync in between, actually survive the NR1/headless player)
-  are testable now, without waiting on a detection signal or agent-team
-  buy-in:
-  - **Step 0 (cheapest, plugin-only, no real native screen):** wire two new
-    MethodChannel cases — a dynamic `setSessionReplayExternalCaptureSource`
-    call (today only called once, `true`, at `startAgent`) and
-    `NewRelic.recordReplay()` (not exposed at all yet) — behind a debug button
-    in the example app. Tap it mid-session: `setSessionReplayExternalCaptureSource(false)`
-    then `recordReplay()`. Native will walk the Flutter view itself (still all
-    that's on screen, so frames are blank/opaque — that's fine, this step
-    isn't testing content quality). Observe: does the session stay one
-    session in NR, does the player accept the mixed-origin stream without
-    breaking (watch specifically for the "First event didn't include meta"
-    class of rejection, since native's resumed segment needs its own Meta+Full
-    lead-in the same way our own Meta-first fix required for Flutter's
-    batching), does `hasReplay`/`isFirstChunk` stay sane across the handoff.
-  - **Step 1 (real boundary, plugin-native code, no agent-team dependency):**
-    add a plugin-native (Swift/Kotlin in this repo's `ios/newrelic_mobile` /
-    `android/...`) full-screen native view — plain UIKit/Android widgets, no
-    Flutter — presented from a button in the example app, dismissible back to
-    Flutter. Wire the same toggle sequence around present/dismiss (plus
-    stopping/restarting *Flutter's own* capture loop symmetrically — Flutter
-    shouldn't keep walking its tree while a native-only screen covers it).
-    This exercises the actual scenario end-to-end, still hand-triggered (not
-    testing detection), and would be the first real signal on whether the
-    segmented-session idea is viable at all before investing in a detection
-    mechanism.
-  - **Not validated by either step:** the detection question itself (§ above)
-    — both steps hand-trigger the switch via a button.
+  Option C is a credible near-term fix for hybrid navigation that doesn't wait on the
+  DACI; Option A is still the only route to PlatformViews. They aren't exclusive:
+  Option C's most robust detection signal is Option A's recognizer.
