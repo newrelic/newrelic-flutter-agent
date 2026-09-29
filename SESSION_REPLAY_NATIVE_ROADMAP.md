@@ -283,6 +283,20 @@ a native "add-to-app" navigation stack. Two blind spots result:
 **Both are the same class of problem — an opaque region needs independently-captured
 content composited into it — just in opposite directions.**
 
+**The two gaps are asymmetric in detectability — important for scoping any fix.**
+Gap 2 (PlatformView-in-Flutter) is detectable **today, precisely, in pure Dart**:
+whenever the walker visits a `RenderAndroidView`/`RenderUiKitView` node, that *is*
+the fact "a PlatformView is embedded here" — no heuristics, no timing race, it's a
+synchronous property of the tree `ThingyRegistry.classify()` already inspects (it
+just has no mapper for it yet). Gap 1 (hybrid navigation) is the opposite: **Dart
+has no visibility at all** into whether a native screen has replaced the Flutter
+one. `NewRelicNavigationObserver` (`lib/newrelic_navigation_observer.dart`) is a
+`RouteObserver` on Flutter's own `Navigator` — it only sees pushes/pops *among
+Flutter routes*; when the host app dismisses the `FlutterViewController`/
+`FlutterActivity` entirely and shows native content instead, nothing in the Dart
+tree changes or fires, because there's no Flutter tree representing "native is
+showing now." Any fix for Gap 1 needs a signal that originates on the native side.
+
 **Found 2026-09-21: real internal prior art.** AppExp's
 [\[DACI\] Mobile SR — WebView Support Approach](https://newrelic.atlassian.net/wiki/spaces/APPEXP/pages/5587108409/DACI+Mobile+SR+WebView+Support+Approach)
 is deciding this exact problem for WebViews-in-native-SR — same wire format, same player,
@@ -306,4 +320,124 @@ the same ID-collision and per-session-cost reasons we reached independently. The
 - **Option B (fallback) — keep suppression global, document the limitation:** not safe for
   add-to-app/hybrid deployments until A lands.
 - Also ask about **API-side stitching** for our case.
-- No DACI of our own — possibly none needed if we're folded into theirs.
+- **Option C (new, 2026-09-29) — dynamically toggle capture source, for Gap 1 only.**
+  Instead of a global one-way switch, let the plugin flip `externalCaptureSource`
+  back and forth as the app moves between native-only and Flutter screens, so
+  native capture resumes for native-only screens instead of staying off for the
+  rest of the process. **Does not apply to Gap 2** (PlatformView-in-Flutter) —
+  that's simultaneous partial-screen content, not sequential whole-screen
+  navigation, and toggling can't composite two things shown at once. Scoped
+  narrower than Option A on purpose; a self-contained per-agent alternative that
+  doesn't need the DACI's mechanism or cross-team alignment to land.
+
+  **Same session, not two.** Toggling doesn't touch session identity
+  (background-timeout / 4-hour restart / `setUserId` are the only rollover
+  triggers) — a native → Flutter → native sequence stays one session, with
+  content produced by different sides at different times within it.
+
+  **Doesn't work today — verified in source (2026-09-29):**
+  - iOS (`SessionReplayManager.swift:47`): `externalCaptureSource`'s `didSet`
+    only acts on `true` (`stop()` if running). Setting it back to `false` does
+    nothing by itself — nothing re-invokes `start()`. The only public path to
+    resume is `manualRecordReplay()` (backing `NewRelic.recordReplay()`), which
+    forces `.full` regardless of the session's actual sampled mode.
+  - Android (`SessionReplay.java:92`): `setExternalCaptureSource` just sets a
+    raw `AtomicBoolean`, no side effects at all — doesn't even stop capture
+    immediately when flipped `true` mid-session (only checked at
+    `initialize()`/`startRecording()`), unlike iOS's proactive `didSet`.
+  - `NewRelic.recordReplay()`/`pauseReplay()` already exist as public APIs on
+    both platforms, but they're a different feature (a developer manually
+    forcing replay on/off for the whole session) with real side effects for our
+    purpose: force `.full` (ignoring sampling), and on Android trigger an
+    immediate harvest + clear the working file. Repurposing them means
+    accepting those side effects, not a clean "resume in whatever mode was
+    already active."
+  - **Conclusion: making the switch actually bidirectional needs new agent-side
+    work on both platforms** — this isn't something the plugin can do today by
+    calling existing APIs differently.
+
+  **If that work were done, requirements + risks:**
+  - **Forced resync at every handoff.** Native's view-tree ids and Flutter's
+    rrweb ids are independent id spaces; resuming and incrementally diffing
+    against whichever side was showing before would let ids collide. Fix:
+    force a fresh Meta+FullSnapshot on the side coming on (same mechanism as
+    session-reset today) and flush the other side's pending batch first. Not a
+    blocker, just a requirement — and it means every toggle is a hard resync,
+    not a cheap diff, unlike Option A where neither side's tree ever needs to
+    resync because of the other's presence.
+  - **Cost if the app bounces between native/Flutter frequently** (e.g. a tab
+    bar alternating screen types) — a full resync per switch, materially more
+    expensive than Option A's steady-state incrementals.
+  - **A short blind window at the handoff** — stopping one side and starting
+    the other isn't atomic. Bounded, likely comparable to existing 1fps
+    sampling gaps.
+  - **Detection signal — the real open question, spectrum from cheap to robust:**
+    1. *Explicit host-app API* (cheapest): ask the customer to call something
+       like `NewrelicMobile.instance.setFlutterForeground(bool)` on every
+       transition themselves. Zero detection engineering, but pushes
+       correctness onto every hybrid-app customer, instrumented per
+       transition — exactly the kind of silent, easy-to-miss failure mode
+       already flagged as the worst case (no crash, just wrong/missing
+       replay).
+    2. *Android `ActivityLifecycleCallbacks` instanceof-check* (native platform
+       code in this repo, not the agent): at `onActivityResumed`, check whether
+       the foreground `Activity` is `FlutterActivity`/`FlutterFragmentActivity`.
+       Cheap, no agent-team dependency — but only catches the full-screen
+       `FlutterActivity` pattern; a `FlutterFragment` embedded non-full-screen
+       inside a native `Activity` isn't caught by this at all. No equivalent on
+       iOS without the host app forwarding its `FlutterViewController`'s
+       `viewDidAppear`/`viewWillDisappear` to the plugin — needs host
+       cooperation many add-to-app integrations won't naturally provide.
+    3. *Reuse Option A's recognizer* (most robust, and not wasted work even if
+       Option A is chosen instead): the native agent's own view-walker already
+       inspects the real window/view hierarchy every capture tick (that's how
+       it decides what to capture) — it implicitly already knows whether a
+       Flutter-hosting view is currently attached to the visible window. If
+       Option A's recognizer gets built to emit a placeholder node, the exact
+       same recognizer could also fire a native→plugin callback
+       ("Flutter view attached/detached") for Option C to consume — same
+       primitive, two different uses (spatial compositing vs. temporal
+       handoff). Means Option A's foundational agent work isn't wasted even if
+       C is what actually ships for Gap 1.
+
+  **Comparison for Gap 1 only:**
+
+  | | Option A | Option C |
+  | --- | --- | --- |
+  | Also fixes Gap 2 (PlatformViews)? | Yes | No |
+  | Needs the DACI / cross-team alignment | Yes | No (self-contained per agent) |
+  | Steady-state resync cost | None (never resyncs due to the other side) | Full resync every handoff |
+  | Detection signal | Built into the recognizer (native always walks) | Needs a signal (spectrum above); weakest option pushes it onto customers |
+  | Agent-team work | New recognizer + placeholder node type + player changes | Make the existing switch bidirectional + mode-correct on both platforms |
+
+  **Proposed as a POC experiment, not yet run.** The mechanics (does a
+  same-session stream that mixes native-produced and Flutter-produced rrweb,
+  with a forced resync in between, actually survive the NR1/headless player)
+  are testable now, without waiting on a detection signal or agent-team
+  buy-in:
+  - **Step 0 (cheapest, plugin-only, no real native screen):** wire two new
+    MethodChannel cases — a dynamic `setSessionReplayExternalCaptureSource`
+    call (today only called once, `true`, at `startAgent`) and
+    `NewRelic.recordReplay()` (not exposed at all yet) — behind a debug button
+    in the example app. Tap it mid-session: `setSessionReplayExternalCaptureSource(false)`
+    then `recordReplay()`. Native will walk the Flutter view itself (still all
+    that's on screen, so frames are blank/opaque — that's fine, this step
+    isn't testing content quality). Observe: does the session stay one
+    session in NR, does the player accept the mixed-origin stream without
+    breaking (watch specifically for the "First event didn't include meta"
+    class of rejection, since native's resumed segment needs its own Meta+Full
+    lead-in the same way our own Meta-first fix required for Flutter's
+    batching), does `hasReplay`/`isFirstChunk` stay sane across the handoff.
+  - **Step 1 (real boundary, plugin-native code, no agent-team dependency):**
+    add a plugin-native (Swift/Kotlin in this repo's `ios/newrelic_mobile` /
+    `android/...`) full-screen native view — plain UIKit/Android widgets, no
+    Flutter — presented from a button in the example app, dismissible back to
+    Flutter. Wire the same toggle sequence around present/dismiss (plus
+    stopping/restarting *Flutter's own* capture loop symmetrically — Flutter
+    shouldn't keep walking its tree while a native-only screen covers it).
+    This exercises the actual scenario end-to-end, still hand-triggered (not
+    testing detection), and would be the first real signal on whether the
+    segmented-session idea is viable at all before investing in a detection
+    mechanism.
+  - **Not validated by either step:** the detection question itself (§ above)
+    — both steps hand-trigger the switch via a button.
