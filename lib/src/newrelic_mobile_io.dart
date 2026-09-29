@@ -496,6 +496,41 @@ class NewrelicMobile {
   /// Calls the native agent's public `pauseReplay()` API.
   Future<bool?> debugPauseReplay() => _channel.invokeMethod<bool>('pauseReplay');
 
+  /// Restarts Dart capture in the current upload mode, so the next tick emits
+  /// a fresh Meta + FullSnapshot. Used after a native capture segment so the
+  /// player gets a Flutter base again instead of stale incrementals.
+  /// Stops Dart capture (after flushing the pending batch) while a native-only
+  /// screen covers Flutter, remembering the upload mode for
+  /// [debugResumeSessionReplayCapture]. Returns false if capture isn't running.
+  bool debugSuspendSessionReplayCapture() {
+    if (_srFlushTimer == null) return false;
+    _flushSessionReplayBatch();
+    _srSuspendedErrorMode = _srUploadMode == _SrUploadMode.errorBuffering;
+    _stopSessionReplayCapture();
+    return true;
+  }
+
+  /// Restarts Dart capture after [debugSuspendSessionReplayCapture]; the first
+  /// tick emits a fresh Meta + FullSnapshot. Returns false if not suspended.
+  bool debugResumeSessionReplayCapture() {
+    final errorMode = _srSuspendedErrorMode;
+    if (errorMode == null) return false;
+    _srSuspendedErrorMode = null;
+    _startSessionReplayCapture(errorMode: errorMode);
+    return true;
+  }
+
+  bool? _srSuspendedErrorMode;
+
+  /// Returns false if capture isn't running.
+  bool debugResyncSessionReplayCapture() {
+    if (_srFlushTimer == null) return false;
+    _flushSessionReplayBatch();
+    _startSessionReplayCapture(
+        errorMode: _srUploadMode == _SrUploadMode.errorBuffering);
+    return true;
+  }
+
   /// Starts Dart-side session-replay capture in the given mode. In [errorMode]
   /// events are held in a rolling buffer and uploaded only on error, and
   /// capture forces periodic FullSnapshots below the buffer window so the
