@@ -397,13 +397,23 @@ the same ID-collision and per-session-cost reasons we reached independently. The
     markers all fired; on Android, after the same sequence, only the
     Flutter-bridge markers fired — no second `startRecording()` call, no
     `onFrameTaken`, no native-own-capture upload.
-  - **Not yet checked: whether the resulting iOS session (mixed native-own +
-    Flutter-bridge chunks) actually renders coherently in the NR1 player** —
-    no forced Meta+FullSnapshot resync was added at the handoff for this PoC,
-    so this specifically tests the *worst case* (no mitigation), which is
-    useful signal either way. Session id and account are recorded for whoever
-    checks the actual replay next; no tool available in this environment
-    opens the NR1 UI to check it directly.
+  - **Checked in the NR1 player (2026-09-29) — it breaks, as predicted.**
+    Session `92195609-39A3-4C26-97D7-C15B044B5905` plays for 31 seconds total
+    but goes blank after ~second 14 and never recovers, even though Flutter
+    kept forwarding real content (and uploading it — confirmed via the
+    `FLUTTER-BRIDGE upload` markers) for the rest of the session. ~Second 14
+    lines up with when native's own capture actually started ticking after
+    `recordReplay()` (a few seconds before its harvest went out at
+    `pauseReplay()`). No forced Meta+FullSnapshot resync was implemented for
+    this PoC (deliberately — this run tests the unmitigated worst case), so
+    this is exactly the id-collision/no-resync failure predicted below, now
+    confirmed empirically rather than just reasoned about: **naively
+    interleaving a native-own-capture chunk into a Flutter-forwarded stream,
+    with no coordinating resync, breaks the replay from that point on.** This
+    doesn't kill Option C — it confirms the "forced resync at every handoff"
+    requirement below is load-bearing, not optional, and that requirement is
+    untested (a follow-up PoC run with the resync actually implemented is the
+    natural next step before any further Option C investment).
 
   **If that work were done, requirements + risks:**
   - **Forced resync at every handoff.** Native's view-tree ids and Flutter's
