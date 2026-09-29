@@ -473,6 +473,29 @@ class NewrelicMobile {
     }
   }
 
+  // --- Hybrid-app capture-source toggle experiment (2026-09-29, EXPERIMENTAL) ---
+  // Exploring "Option C" for the hybrid/add-to-app gap: can native capture be
+  // dynamically resumed for native-only screens instead of staying off for the
+  // rest of the process once Flutter has run once? See
+  // SESSION_REPLAY_NATIVE_ROADMAP.md §10 for the design writeup this backs.
+  // Test-only: not documented as public API, exercised from the example app's
+  // debug harness, not shipped behavior.
+
+  /// Dynamically flips native-capture suppression. Normally set once (`true`)
+  /// at `startAgent` and never again; this exposes it so the PoC can toggle it
+  /// back to `false` and observe whether native capture actually resumes.
+  Future<bool?> debugSetSessionReplayExternalCaptureSource(bool external) =>
+      _channel.invokeMethod<bool>(
+          'setSessionReplayExternalCaptureSource', {'external': external});
+
+  /// Calls the native agent's public `recordReplay()` API — forces FULL mode
+  /// and (re)starts native's own capture+upload if not already running.
+  Future<bool?> debugRecordReplay() =>
+      _channel.invokeMethod<bool>('recordReplay');
+
+  /// Calls the native agent's public `pauseReplay()` API.
+  Future<bool?> debugPauseReplay() => _channel.invokeMethod<bool>('pauseReplay');
+
   /// Starts Dart-side session-replay capture in the given mode. In [errorMode]
   /// events are held in a rolling buffer and uploaded only on error, and
   /// capture forces periodic FullSnapshots below the buffer window so the

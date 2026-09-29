@@ -356,6 +356,55 @@ the same ID-collision and per-session-cost reasons we reached independently. The
     work on both platforms** — this isn't something the plugin can do today by
     calling existing APIs differently.
 
+  **Step 0 PoC actually run (2026-09-29) — plugin wiring + instrumented `-v2`
+  agent worktrees, iPhone 16 sim + Pixel 8 emulator, staging.** Added
+  `debugSetSessionReplayExternalCaptureSource`/`debugRecordReplay`/
+  `debugPauseReplay` to the plugin (Dart + both native handlers) and an
+  autorun PoC screen in the example app that calls, mid-session: suppress OFF
+  → `recordReplay()` → (10s of visible content changes) → `pauseReplay()` →
+  suppress back ON. Also added temporary `NSLog`/`Log.e` markers directly in
+  each `-v2` agent worktree (native capture start/tick/harvest — see the
+  worktrees' own diffs; not part of any real PR) since `NRLOG_AGENT_DEBUG`
+  output is throttled after repeated relaunches (the documented gotcha) and
+  the goal was to see past that, not to ship these markers.
+  - **Confirmed on both platforms: the session id never changed** across all
+    four calls — "same session, not two" is no longer just a design claim.
+  - **iOS: the toggle sequence actually works, by accident.**
+    `manualRecordReplay()` unconditionally calls `start()` (its only guards
+    are `externalCaptureSource` and `isRunning()`, not the recording mode),
+    so once `externalCaptureSource` was flipped `false`, `recordReplay()`
+    genuinely restarted native's own capture timer: 10 `sessionReplayTick`s
+    fired (one per second), each calling `sessionReplay.takeFrame()` against
+    the real (opaque, Flutter-hosting) window. `pauseReplay()`'s explicit
+    `harvest()` call then produced a real native-own-capture upload — 2
+    frames, `isFirstChunk=false` (correctly reading the *shared*
+    `sessionReplay.isFirstChunk` state Flutter's own uploads had already
+    advanced) — and a real HTTP POST to `.../mobile/blobs` went out
+    (confirmed via os_log network events, ~2ms after the enqueue log),
+    interleaved with Flutter's own uploads continuing throughout on their
+    normal ~1s cadence, no crash.
+  - **Android: the same sequence does NOT resume native capture — a second,
+    independent gap, not just "no side effects on the flag."**
+    `AndroidAgentImpl.recordReplay()` branches on the *current
+    `SessionReplayMode`*, and its `case FULL:` branch is a documented
+    intentional no-op ("Already in FULL mode, idempotent success") that never
+    calls `SessionReplay.startRecording()` again. Since Flutter's own ingest
+    already has the session in `FULL` by the time our PoC runs,
+    `recordReplay()` returns `true` but never re-enters `startRecording()` —
+    so it can't pick up a just-flipped `externalCaptureSource`, regardless of
+    the flag's own lack of side effects. Confirmed empirically: on iOS the
+    `start() proceeding` / `sessionReplayTick` / `NATIVE-OWN-CAPTURE upload`
+    markers all fired; on Android, after the same sequence, only the
+    Flutter-bridge markers fired — no second `startRecording()` call, no
+    `onFrameTaken`, no native-own-capture upload.
+  - **Not yet checked: whether the resulting iOS session (mixed native-own +
+    Flutter-bridge chunks) actually renders coherently in the NR1 player** —
+    no forced Meta+FullSnapshot resync was added at the handoff for this PoC,
+    so this specifically tests the *worst case* (no mitigation), which is
+    useful signal either way. Session id and account are recorded for whoever
+    checks the actual replay next; no tool available in this environment
+    opens the NR1 UI to check it directly.
+
   **If that work were done, requirements + risks:**
   - **Forced resync at every handoff.** Native's view-tree ids and Flutter's
     rrweb ids are independent id spaces; resuming and incrementally diffing

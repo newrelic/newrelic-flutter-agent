@@ -90,9 +90,16 @@ cd /Users/diegomartinez/desktop/newrelic/newrelic-ios-agent-sr-v2   # on feature
 git submodule update --init --recursive   # fresh worktree only
 xcodebuild -configuration Release -scheme Agent-iOS -sdk iphonesimulator \
   -derivedDataPath ./dd_sim clean build BUILD_LIBRARIES_FOR_DISTRIBUTION=YES CODE_SIGNING_ALLOWED=NO
+rm -rf build/NewRelic.xcframework
 xcodebuild -create-xcframework \
   -framework dd_sim/Build/Products/Release-iphonesimulator/NewRelic.framework \
   -output build/NewRelic.xcframework
+rm -rf ./NewRelic.xcframework   # MUST remove first: `cp -R` into an existing dir nests
+                                 # the fresh build inside the stale one instead of
+                                 # replacing it (hit this 2026-09-29 — a rebuild silently
+                                 # kept shipping yesterday's binary; verify with
+                                 # `strings .../NewRelic | grep <a string unique to your change>`
+                                 # if a rebuild's changes don't show up at runtime).
 cp -R build/NewRelic.xcframework ./NewRelic.xcframework   # podspec vendors this at repo root
 ```
 

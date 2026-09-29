@@ -322,6 +322,20 @@ public class NewrelicMobilePlugin: NSObject, FlutterPlugin {
             result(NewRelic.recordSessionReplayEvents(eventsJSON))
         case "getSessionReplayConfiguration":
             result(NewRelic.sessionReplayConfiguration())
+        // EXPERIMENTAL, test-only (2026-09-29): Option C PoC for the hybrid-app
+        // gap — see SESSION_REPLAY_NATIVE_ROADMAP.md §10. Exposes the existing
+        // externalCaptureSource setter dynamically (normally set once, true, at
+        // startAgent) plus the agent's public manual recordReplay/pauseReplay
+        // APIs, so the example app's debug harness can drive the capture-source
+        // handoff and observe what actually happens. Not documented/shipped.
+        case "setSessionReplayExternalCaptureSource":
+            let external = args?["external"] as? Bool ?? false
+            NewRelic.setSessionReplayExternalCaptureSource(external)
+            result(true)
+        case "recordReplay":
+            result(NewRelic.recordReplay())
+        case "pauseReplay":
+            result(NewRelic.pauseReplay())
         default:
             result(FlutterMethodNotImplemented)
             
