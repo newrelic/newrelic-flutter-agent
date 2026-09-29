@@ -222,6 +222,10 @@ errors**, since Dart `recordError` → `MobileHandledException`) + `CrashSession
   restart native capture in the config-derived mode, never changing the mode)? iOS also:
   keep `handleSessionReplayConfigurationUpdate`'s re-start from resuming native capture on
   a Flutter screen.
+- **Android — background drops native's last segment (found 2026-09-29, §11):** frames
+  native captured before the app went to the background were never uploaded (iOS uploads
+  them at `didEnterBackground`). Is the working file cleared on background before it's
+  harvested? Likely affects native-only apps too.
 - **Android — regression (not Flutter-specific):** `PayloadController` only creates the SR
   reporter at startup when SR is already enabled in the persisted config (`68a4d31b`), so
   the first launch after install uploads no replay at all. Create it when `/connect`
@@ -246,9 +250,10 @@ errors**, since Dart `recordError` → `MobileHandledException`) + `CrashSession
    switched to the v2 worktrees (`SESSION_REPLAY_NATIVE_TEST_SETUP.md`).
 4b. ✅ **Meta-first fix** (§7.5). 107 SR tests green.
 4c. ✅ **Hybrid-app Option C PoC** (2026-09-29) — native↔Flutter capture handoff with real
-   native screens, player-verified on both platforms (§11). Next: pick a detection signal,
-   and raise the required agent changes (bidirectional `externalCaptureSource`,
-   config-derived resume) with the agent teams alongside Option A.
+   native screens, then **automatic** (Flutter lifecycle + app state), player-verified on
+   both platforms (§11). Next: raise the required agent changes (bidirectional
+   `externalCaptureSource`, config-derived resume, no self-start while Flutter shows) with
+   the agent teams, and bring Option A's multi-stream needs to the WebView DACI.
 4d. **Report the Android reporter regression** (`68a4d31b`: no SR uploads on the first launch
    after install, native included — §11) to the Android agent team.
 5. **DEFERRED — config poll → push callback + test-harness fix.** `startAgent`'s SR config poll
@@ -401,32 +406,111 @@ the same ID-collision and per-session-cost reasons we reached independently. The
     replay uploads at all, native included** ("SessionReplayDataReporter not
     initialized" ×17 in the PoC). Report to the Android agent team.
 
-  **Still open:**
-  - **Detection signal.** Every handoff in the PoC was triggered by the app. A real
-    implementation needs to know when a native-only screen replaces Flutter. Options,
-    cheapest to most robust: (1) an explicit host-app API (pushes correctness onto
-    every customer); (2) Android `ActivityLifecycleCallbacks` checking for
-    `FlutterActivity`, which misses `FlutterFragment` inside a native `Activity`, with
-    no clean iOS equivalent; (3) native's own view walker recognizing a Flutter-hosting
-    view, the same recognizer Option A needs, so that work isn't wasted either way.
-  - **Cost:** a full Flutter snapshot on every return to Flutter; frequent switching
-    (e.g. a tab bar mixing native and Flutter tabs) multiplies it. Not measured.
-  - **A short blind window** at each handoff (stop one side, start the other). Not
-    visible in the player at 1 fps.
-  - **Android: Flutter uploads were sparser than expected after resume.** Pre-existing
-    (seen in Step 0 too), no visible effect in the player; not investigated.
+  **Automatic detection — probe + Phase 2 (2026-09-29, player-verified on both
+  platforms).** Every handoff above was triggered by the test. To see whether it can be
+  automatic, a probe screen (example app, uncommitted) first *observed* each hybrid shape,
+  then Phase 2 drove Option C from the result.
+
+  *Signal:* the Flutter engine's own lifecycle (`WidgetsBindingObserver`) plus app state.
+  "Flutter `paused` while the app is still in the foreground" means a native screen is on
+  top; "`paused` with the app in the background" is a session boundary. App state comes
+  from the plugin: iOS `UIApplication.applicationState`; Android the plugin's own
+  synchronous started-activity count (the agent's `ApplicationStateMonitor` updates on an
+  executor and can lag Flutter's lifecycle).
+
+  *Probe (observation only):*
+
+  | Scenario | iOS Flutter lifecycle | Android Flutter lifecycle | Detectable? |
+  | --- | --- | --- | --- |
+  | S1 full-screen native over Flutter | → `paused`, app active | → `paused`, app foreground | ✅ both |
+  | S2 partial native (page sheet / dialog Activity) | **no change** (stays `resumed`) | only `inactive` | ❌ iOS, ⚠️ Android (`inactive` is also transient on every transition and system dialogs) |
+  | S3 PlatformView in a Flutter screen | no change | no change | ❌ by lifecycle; visible in Flutter's render tree instead |
+  | S4 embedded Flutter (2nd engine, half screen) | main → `paused`, embedded → `resumed` | same | ⚠️ "some Flutter is showing", not how much |
+  | S5 app backgrounded | → `paused` + app-state change | → `paused` + all activities stopped | ✅ distinguishable from S1 |
+
+  Timing: iOS goes `paused` ~1 ms after the native screen's `viewDidAppear`; Android goes
+  `inactive` at `MainActivity` pause and `paused` ~130 ms later at stop.
+
+  *Phase 2 (automatic handoff):* plugin (uncommitted) `debugEnableHybridAutoHandoff` —
+  on `paused` + foreground: suspend Flutter capture → `externalCaptureSource=false`; on
+  `resumed`: `externalCaptureSource=true` (agent uploads native's segment) → resume Flutter
+  with a fresh base. Probe re-run with it on, plus **S6: app backgrounded while a native
+  screen is showing**. Runs: iOS 14:24:06, Android 14:29:45 (staging; screen recordings
+  kept locally).
+
+  | Scenario | Decision (both platforms) | Player |
+  | --- | --- | --- |
+  | S1 | handoff to native and back | **native screen now recorded automatically** |
+  | S2 / S3 | no trigger (correct) | overlay missing / PlatformView blank box, as before |
+  | S4 | handoff (main screen covered) | native half recorded; **embedded Flutter half invisible** (iOS: whole screen shows the native background; Android: half white) |
+  | S6 | handoff before background, back after dismiss | **new session opens on the native screen**, then Flutter |
+  | S5 | "background → no handoff" (correct) | new session, Flutter throughout |
+
+  Findings from Phase 2:
+  - **Background/foreground always starts a new session, on both platforms.** iOS:
+    `applicationDidEnterBackground` → `sessionReplayEndSession`,
+    `applicationWillEnterForeground` → `sessionStartInitialization` (new session id, no
+    grace period). The new session rendered correctly: first player confirmation of the
+    session-reset re-snapshot (§7.1).
+  - **S6 works without extra logic:** the flag stays "native" across the background, so
+    native restarts itself in the new session (its first chunk has `isFirstChunk=true`),
+    and Flutter's session-reset handler is a no-op while Flutter is suspended.
+  - **Android loses native's pre-background segment.** In S6, native's frames from before
+    the background were never uploaded (iOS uploads them at `didEnterBackground`).
+    Suspected cause: Android clears the SR working file on background; not
+    code-verified. Likely affects native-only apps too.
+  - **Embedded Flutter has no capture at all:** the second engine is a separate Dart
+    isolate, and native sees its surface as opaque.
+
+  **Who owns the switch:** the plugin. It's the only component that knows both whether
+  Flutter is visible and how to call the agent, and it keeps the core agent
+  Flutter-agnostic. The agent owns recording mode, sampling, session and upload, plus the
+  bidirectional flag, and must never start native capture on its own while the flag says
+  Flutter (the iOS harvester's re-start on every connect is the risk).
+
+  **What Option C covers:**
+
+  | Hybrid shape | Detected automatically | Handled by |
+  | --- | --- | --- |
+  | Full-screen native ↔ Flutter | ✅ | **Option C** (proven, automatic) |
+  | Partial native over Flutter | ❌ iOS / ⚠️ Android | Option A, or accept the gap |
+  | PlatformView in Flutter | render tree only | Option A |
+  | Embedded Flutter in a native screen | ⚠️ | Option A + per-engine capture |
+  | Background / foreground | ✅ | Session reset (already works) |
+
+  **Still open for Option C:** Android's lost pre-background segment; the cost of a full
+  Flutter resync on every return; the short blind window at each handoff; sparser Android
+  Flutter uploads after resume (pre-existing, no visible effect).
 
   **Option A vs Option C, for Gap 1:**
 
   | | Option A (slot stitching) | Option C (capture handoff) |
   | --- | --- | --- |
-  | Status | Design only | **Proven in the PoC, both platforms** |
-  | Also fixes Gap 2 (PlatformViews) | Yes | No |
+  | Status | Design only | **Proven in the PoC, automatic, both platforms** |
+  | Also fixes Gap 2 (PlatformViews) and partial/embedded shapes | Yes | No |
   | Needs the DACI / player changes | Yes | No |
   | Cost at each native↔Flutter switch | None | Full Flutter resync |
-  | Detection signal | Built into the recognizer | Needed (see above) |
-  | Agent-team work | Recognizer + placeholder node + player | Bidirectional flag + mode-correct resume |
+  | Detection signal | Built into the recognizer | Flutter lifecycle + app state (proven) |
+  | Agent-team work | Recognizer + placeholder node + per-stream upload + player | Bidirectional flag + mode-correct resume |
 
-  Option C is a credible near-term fix for hybrid navigation that doesn't wait on the
-  DACI; Option A is still the only route to PlatformViews. They aren't exclusive:
-  Option C's most robust detection signal is Option A's recognizer.
+  **Option A's transport, if pursued.** Still **one session**, but two (or more) streams
+  at once: native's recording of the native screen and Flutter's of its region, linked by
+  a slot id. No new transport is needed — the native uploader and
+  `recordSessionReplayEvents` path still apply — but:
+  1. Each upload must say which stream it belongs to (e.g.
+     `recordSessionReplayEvents(eventsJSON, slotId:)`); today native and Flutter chunks
+     carry identical attributes.
+  2. `isFirstChunk` must be tracked per stream. It's one flag per session on both agents
+     today, which only works for Option C because one side records at a time and every
+     handoff starts with a fresh base.
+  3. Node ids stay separate per stream (the reason not to merge on-device); the player
+     aligns timelines and handles a slot with no stream.
+  4. One stream per Flutter engine, which needs capture per engine (embedded Flutter).
+  5. Error mode must flush all streams together.
+  The hard part is the player and backend accepting and joining several streams per
+  session. These are exactly the details the WebView DACI left out of scope; a generic
+  (any-stream) design would let Flutter reuse it with only a `slotId` on the ingest call.
+
+  Option C is a proven near-term fix for the most common hybrid shape that doesn't wait on
+  the DACI; Option A is still the only route to PlatformViews, partial overlays and
+  embedded Flutter. They aren't exclusive.

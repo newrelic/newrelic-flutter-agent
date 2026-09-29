@@ -83,19 +83,32 @@ actual feature work.
    - **Reverse (only after the branches are pushed or no longer needed):**
      `git worktree remove ../newrelic-<platform>-agent-sr-v2` from each original repo.
 7. **Hybrid-app Option C PoC (2026-09-29)** — see `SESSION_REPLAY_NATIVE_ROADMAP.md` §11.
-   - Example app (uncommitted): `HybridCaptureToggleDemoScreen` + autorun in `lib/main.dart`,
-     `initialRoute: 'hybridtoggle'` (normally `'pageone'`), the `hybrid_poc` channel and native
-     screens in `ios/Runner/AppDelegate.swift`, `android/.../MainActivity.kt`,
-     `NativeScreenActivity.kt`, and its `AndroidManifest.xml` entry.
-     **Reverse:** `git checkout` those files; delete `NativeScreenActivity.kt`.
+   - Example app (uncommitted): `HybridCaptureToggleDemoScreen` and the detection probe
+     (`HybridDetectionProbeScreen`, `_PlatformViewProbePage`, the `embeddedMain` entry point) in
+     `lib/main.dart`, `initialRoute: 'hybridprobe'` (normally `'pageone'`); the `hybrid_poc`
+     channel, native screens, PlatformView factory and lifecycle logging in
+     `ios/Runner/AppDelegate.swift` and `android/.../MainActivity.kt`; `NativeScreenActivity.kt`
+     (+ `PartialNativeScreenActivity`), `EmbeddedFlutterActivity.kt`, and their
+     `AndroidManifest.xml` entries.
+     **Reverse:** `git checkout` those files; delete `NativeScreenActivity.kt` and
+     `EmbeddedFlutterActivity.kt`.
    - Plugin (committed, test-only): the `debug*` Dart hooks in `newrelic_mobile_io.dart`
      (`6d31c6d`, `dc8975e`) and the `setSessionReplayExternalCaptureSource` / `recordReplay` /
      `pauseReplay` channel cases in both native plugin files. Remove before a real PR.
+     Phase 2 (uncommitted): `debugEnableHybridAutoHandoff` + `_HybridAutoHandoff` in
+     `newrelic_mobile_io.dart`, the `isAppInForeground` case in both native plugins, and the
+     Android plugin's started-activity counter.
    - Agent worktrees (committed on the local `-v2` branches, DO NOT MERGE): iOS `d7a18e05`,
      Android `7bf8f362` — bidirectional `externalCaptureSource` + `HYBRID-POC` log markers.
      **Reverse:** `git revert` those commits (or drop them) before any agent PR.
    - Android gotcha: on the first launch after an uninstall no replay uploads at all
      ("SessionReplayDataReporter not initialized"); relaunch without reinstalling (roadmap §11).
+   - Android gotcha: a partial (dialog) screen needs its dialog theme in the **manifest**;
+     `setTheme` at runtime doesn't make the activity translucent, so the one below gets stopped.
+   - Android gotcha: to bring the app back after sending it home, use
+     `adb shell monkey -p com.newrelic.newrelic_mobile_example -c android.intent.category.LAUNCHER 1`.
+     `am start -n …/.MainActivity` while another activity is on top creates a new
+     `MainActivity` and a second Flutter engine.
 
 ## How the local agent was built (simulator-only, no signing)
 
