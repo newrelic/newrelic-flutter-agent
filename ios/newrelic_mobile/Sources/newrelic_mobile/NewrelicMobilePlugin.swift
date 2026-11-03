@@ -12,12 +12,45 @@ import NewRelic.NRLogger
 public class NewrelicMobilePlugin: NSObject, FlutterPlugin {
     var channel: FlutterMethodChannel?
 
+    // EXPERIMENTAL, test-only (2026-10-01): "native graft" PoC. Native session replay
+    // keeps recording; this engine's FlutterView is recorded as an <iframe> and
+    // Flutter's rrweb is grafted into it (needs the local poc/flutter-graft-v2 agent).
+    // Revert before merge.
+    static let srGraftPoC = false
+    // Off while verifying the iOS startup race (2026-10-01).
+    static let srGraftKickNative = false
+    private weak var registrar: FlutterPluginRegistrar?
+    private var graftCalls = 0
+    private var lastGraftKick = Date.distantPast
+
     public static func register(with registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "newrelic_mobile", binaryMessenger: registrar.messenger())
         let instance = NewrelicMobilePlugin()
         instance.channel = channel
+        instance.registrar = registrar
         registrar.addMethodCallDelegate(instance, channel: channel)
         instance.registerSessionReplaySessionObserver()
+        instance.registerSessionReplayConfigObserver()
+        if srGraftPoC {
+            instance.registerGraftSnapshotObserver()
+        }
+    }
+
+    /// The view this engine renders into, or nil while it has none.
+    private var flutterView: UIView? {
+        registrar?.viewController?.viewIfLoaded
+    }
+
+    // Native asks for a fresh FullSnapshot after each harvest, so every chunk
+    // carries a current copy of the Flutter document.
+    private func registerGraftSnapshotObserver() {
+        NotificationCenter.default.addObserver(
+            forName: NSNotification.Name("com.newrelic.sessionReplay.requestFullSnapshot"),
+            object: nil, queue: .main) { [weak self] note in
+            guard let self = self, let view = note.object as? UIView,
+                  view === self.flutterView else { return }
+            self.channel?.invokeMethod("onSessionReplayRequestFullSnapshot", arguments: nil)
+        }
     }
 
     // Forward native session restarts to Dart so session replay re-emits a fresh
@@ -29,6 +62,20 @@ public class NewrelicMobilePlugin: NSObject, FlutterPlugin {
             object: nil, queue: nil) { [weak self] _ in
             DispatchQueue.main.async {
                 self?.channel?.invokeMethod("onSessionReplaySessionReset", arguments: nil)
+            }
+        }
+    }
+
+    // POC (2026-10-08, config push — not reviewed): forward the agent's "config
+    // resolved" notification to Dart with the resolved config attached. Read the
+    // getter on the main queue, after agent init has returned.
+    private func registerSessionReplayConfigObserver() {
+        NotificationCenter.default.addObserver(
+            forName: NSNotification.Name("com.newrelic.sessionReplayConfigResolved"),
+            object: nil, queue: nil) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.channel?.invokeMethod("onSessionReplayConfigResolved",
+                                            arguments: NewRelic.sessionReplayConfiguration())
             }
         }
     }
@@ -141,7 +188,9 @@ public class NewrelicMobilePlugin: NSObject, FlutterPlugin {
             // agent's own session-replay capture would only record blank frames.
             // Flutter forwards its own rrweb via recordSessionReplayEvents, so
             // suppress native capture (ingest-only). Set early, before /connect.
-            NewRelic.setSessionReplayExternalCaptureSource(true)
+            if !NewrelicMobilePlugin.srGraftPoC {
+                NewRelic.setSessionReplayExternalCaptureSource(true)
+            }
             NewRelic.setAttribute("DartVersion", value:dartVersion!)
             
             result("Agent Started")
@@ -319,7 +368,39 @@ public class NewrelicMobilePlugin: NSObject, FlutterPlugin {
             result("Crash triggered")
         case "recordSessionReplayEvents":
             let eventsJSON = args?["eventsJSON"] as? String ?? ""
-            result(NewRelic.recordSessionReplayEvents(eventsJSON))
+            if NewrelicMobilePlugin.srGraftPoC {
+                graftCalls += 1
+                guard let view = flutterView else {
+                    if graftCalls <= 3 || graftCalls % 30 == 0 {
+                        NSLog("🧪[GRAFT-POC] plugin: no FlutterView (viewController=\(String(describing: registrar?.viewController))) call #\(graftCalls)")
+                    }
+                    result(false)
+                    return
+                }
+                // Looked up at runtime so the plugin also builds against agent branches
+                // without the graft API (e.g. the native error-buffer PoC).
+                var accepted = false
+                let graftSelector = NSSelectorFromString("recordSessionReplayEvents:forView:")
+                if let method = class_getClassMethod(NewRelic.self, graftSelector) {
+                    typealias GraftFn = @convention(c) (AnyClass, Selector, NSString, UIView) -> Bool
+                    let fn = unsafeBitCast(method_getImplementation(method), to: GraftFn.self)
+                    accepted = fn(NewRelic.self, graftSelector, eventsJSON as NSString, view)
+                }
+                // Native capture normally starts on /connect. If it hasn't (seen on staging
+                // when /connect returns no session-replay config), start it in the
+                // config-derived mode via the Option C setter, at most every 10 s.
+                if NewrelicMobilePlugin.srGraftKickNative, !accepted, Date().timeIntervalSince(lastGraftKick) > 10 {
+                    lastGraftKick = Date()
+                    NSLog("🧪[GRAFT-POC] plugin: native not recording — starting it")
+                    NewRelic.setSessionReplayExternalCaptureSource(false)
+                }
+                if graftCalls <= 3 || graftCalls % 30 == 0 {
+                    NSLog("🧪[GRAFT-POC] plugin: call #\(graftCalls) view=\(type(of: view)) accepted=\(accepted) bytes=\(eventsJSON.utf8.count)")
+                }
+                result(accepted)
+            } else {
+                result(NewRelic.recordSessionReplayEvents(eventsJSON))
+            }
         case "getSessionReplayConfiguration":
             result(NewRelic.sessionReplayConfiguration())
         // EXPERIMENTAL, test-only (2026-09-29): Option C PoC for the hybrid-app
@@ -336,6 +417,10 @@ public class NewrelicMobilePlugin: NSObject, FlutterPlugin {
             result(NewRelic.recordReplay())
         case "pauseReplay":
             result(NewRelic.pauseReplay())
+        // EXPERIMENTAL, test-only (Option C Phase 2): lets Dart tell "a native
+        // screen covers Flutter" (app still active) from "app backgrounded".
+        case "isAppInForeground":
+            result(UIApplication.shared.applicationState != .background)
         default:
             result(FlutterMethodNotImplemented)
             

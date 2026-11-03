@@ -17,6 +17,7 @@ import com.newrelic.agent.android.HttpHeaders
 import com.newrelic.agent.android.NewRelic
 import com.newrelic.agent.android.harvest.Harvest
 import com.newrelic.agent.android.harvest.HarvestLifecycleAware
+import com.newrelic.agent.android.sessionReplay.SessionReplay
 import com.newrelic.agent.android.sessionReplay.SessionReplayMode
 import com.newrelic.agent.android.sessionReplay.SessionReplayModeManager
 import com.newrelic.agent.android.logging.AgentLog
@@ -42,11 +43,38 @@ class NewrelicMobilePlugin : FlutterPlugin, MethodCallHandler {
     private var sessionReplayListenerRegistered = false
     companion object {
         private const val AGENT_VERSION = "1.2.6"
+
+        // EXPERIMENTAL, test-only (Option C Phase 2): started-activity count, kept
+        // synchronously (the agent's ApplicationStateMonitor updates on an
+        // executor, so it can lag Flutter's lifecycle). Registered once per
+        // process, since every Flutter engine attaches its own plugin instance.
+        private val startedActivities = java.util.concurrent.atomic.AtomicInteger(0)
+        private var activityCounterRegistered = false
+
+        private fun registerActivityCounter(context: Context) {
+            val application = context as? android.app.Application ?: return
+            if (activityCounterRegistered) return
+            activityCounterRegistered = true
+            application.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
+                override fun onActivityStarted(activity: android.app.Activity) {
+                    startedActivities.incrementAndGet()
+                }
+                override fun onActivityStopped(activity: android.app.Activity) {
+                    startedActivities.decrementAndGet()
+                }
+                override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) {}
+                override fun onActivityResumed(activity: android.app.Activity) {}
+                override fun onActivityPaused(activity: android.app.Activity) {}
+                override fun onActivitySaveInstanceState(activity: android.app.Activity, state: android.os.Bundle) {}
+                override fun onActivityDestroyed(activity: android.app.Activity) {}
+            })
+        }
     }
     override fun onAttachedToEngine(@NonNull flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
         channel = MethodChannel(flutterPluginBinding.binaryMessenger, "newrelic_mobile")
         channel.setMethodCallHandler(this)
         context = flutterPluginBinding.applicationContext
+        registerActivityCounter(context)
     }
 
     override fun onMethodCall(@NonNull call: MethodCall, @NonNull result: Result) =
@@ -178,6 +206,16 @@ class NewrelicMobilePlugin : FlutterPlugin, MethodCallHandler {
                             }
                         }
                     })
+                    // POC (2026-10-08, config push): forward every native SR config/mode change
+                    // to Dart with the resolved config attached. Not reviewed.
+                    SessionReplay.addConfigListener {
+                        mainHandler.post {
+                            channel.invokeMethod(
+                                "onSessionReplayConfigResolved",
+                                buildSessionReplayConfiguration()
+                            )
+                        }
+                    }
                 }
 
                 result.success("Agent Started")
@@ -495,6 +533,13 @@ class NewrelicMobilePlugin : FlutterPlugin, MethodCallHandler {
 
             "pauseReplay" -> {
                 result.success(NewRelic.pauseReplay())
+            }
+
+            // EXPERIMENTAL, test-only (Option C Phase 2): lets Dart tell "a native
+            // screen covers Flutter" (an activity is still started) from "app
+            // backgrounded" (none are).
+            "isAppInForeground" -> {
+                result.success(startedActivities.get() > 0)
             }
 
             else -> {

@@ -31,6 +31,45 @@ import 'session_replay/session_replay.dart';
 /// (error mode). See the session-replay transport block below.
 enum _SrUploadMode { fullImmediate, errorBuffering }
 
+/// EXPERIMENTAL, test-only (Option C Phase 2): see
+/// [NewrelicMobile.debugEnableHybridAutoHandoff]. Transitions are queued so
+/// a quick paused → resumed can't interleave two handoffs.
+class _HybridAutoHandoff with WidgetsBindingObserver {
+  _HybridAutoHandoff(this._agent, this._onEvent);
+
+  final NewrelicMobile _agent;
+  final void Function(String)? _onEvent;
+  bool _nativeRecording = false;
+  Future<void> _queue = Future<void>.value();
+
+  void start() => WidgetsBinding.instance.addObserver(this);
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _queue = _queue.then((_) => _handle(state));
+  }
+
+  Future<void> _handle(AppLifecycleState state) async {
+    if (state == AppLifecycleState.paused && !_nativeRecording) {
+      if (!await _agent._isAppInForeground()) {
+        _log('paused, app in background → no handoff');
+        return;
+      }
+      _nativeRecording = true;
+      final suspended = _agent.debugSuspendSessionReplayCapture();
+      await _agent.debugSetSessionReplayExternalCaptureSource(false);
+      _log('paused, app in foreground → native records (Flutter suspended: $suspended)');
+    } else if (state == AppLifecycleState.resumed && _nativeRecording) {
+      _nativeRecording = false;
+      await _agent.debugSetSessionReplayExternalCaptureSource(true);
+      final resumed = _agent.debugResumeSessionReplayCapture();
+      _log('resumed → Flutter records (resumed with fresh base: $resumed)');
+    }
+  }
+
+  void _log(String line) => _onEvent?.call(line);
+}
+
 class NewrelicMobile {
   static final NewrelicMobile instance = NewrelicMobile._();
 
@@ -182,7 +221,58 @@ class NewrelicMobile {
     // /connect config) and start capture only once it is not "off", installing
     // the native-resolved masking config. Fire-and-forget; fail-closed until
     // the mode resolves so nothing is captured before /connect.
-    unawaited(_initSessionReplayFromNativeConfig());
+    unawaited(debugSrConfigPush
+        ? _readSessionReplayConfigOnce()
+        : _initSessionReplayFromNativeConfig());
+  }
+
+  // --- POC (2026-10-08): native config push + native error buffer. Not reviewed. ---
+
+  /// When true, the native agent pushes every session replay config/mode change
+  /// (`onSessionReplayConfigResolved`), and Dart reads the getter once at
+  /// startup instead of polling.
+  bool debugSrConfigPush = false;
+
+  /// When true, error mode forwards events immediately and the native agent
+  /// buffers them (and flushes on error) instead of the Dart-side buffer.
+  bool debugSrNativeErrorBuffer = false;
+
+  /// The recording mode capture is currently running in: 'off', 'full' or 'error'.
+  String _srActiveMode = 'off';
+
+  /// Reads the native config once (it may have resolved before Dart was
+  /// listening); later changes arrive through the push.
+  Future<void> _readSessionReplayConfigOnce() async {
+    try {
+      final dynamic r =
+          await _channel.invokeMethod('getSessionReplayConfiguration');
+      if (r is Map) _applySessionReplayConfig(r, source: 'startup');
+    } on MissingPluginException {
+      // Older native agent without the getter — stay off.
+    } on PlatformException {
+      // Transient — the push will deliver the config.
+    }
+  }
+
+  /// Starts, stops or re-modes capture to match a native config. Idempotent, so
+  /// a duplicate push (or the startup read racing the first push) is harmless.
+  void _applySessionReplayConfig(Map<dynamic, dynamic> cfg,
+      {required String source}) {
+    final mode = (cfg['recordingMode'] as String?) ?? 'off';
+    debugPrint('[SR-PUSH] $source: recordingMode=$mode active=$_srActiveMode');
+    if (mode != 'full' && mode != 'error') {
+      if (_srFlushTimer != null) _stopSessionReplayCapture();
+      return;
+    }
+    SessionReplay.maskingConfig = SessionReplayConfigSource.fromNative(cfg);
+    if (_srFlushTimer == null) {
+      _startSessionReplayCapture(errorMode: mode == 'error');
+    } else if (mode != _srActiveMode) {
+      // e.g. error → full after an error: restart in the new mode (fresh Meta +
+      // FullSnapshot, no forced periodic snapshots in full mode).
+      _flushSessionReplayBatch();
+      _startSessionReplayCapture(errorMode: mode == 'error');
+    }
   }
 
   /// Dispatches native->Dart method-channel calls. Currently only the
@@ -191,6 +281,15 @@ class NewrelicMobile {
   Future<dynamic> _handleNativeCall(MethodCall call) async {
     if (call.method == 'onSessionReplaySessionReset') {
       _handleSessionReplaySessionReset();
+    } else if (call.method == 'onSessionReplayConfigResolved') {
+      if (debugSrConfigPush && call.arguments is Map) {
+        _applySessionReplayConfig(call.arguments as Map, source: 'push');
+      }
+    } else if (call.method == 'onSessionReplayRequestFullSnapshot') {
+      // EXPERIMENTAL, test-only (2026-10-01): "native graft" PoC. Native grafts
+      // our document into its replay and asks for a fresh one after each
+      // harvest so every chunk carries a current copy. Revert before merge.
+      debugResyncSessionReplayCapture();
     }
     return null;
   }
@@ -516,7 +615,7 @@ class NewrelicMobile {
   bool debugSuspendSessionReplayCapture() {
     if (_srFlushTimer == null) return false;
     _flushSessionReplayBatch();
-    _srSuspendedErrorMode = _srUploadMode == _SrUploadMode.errorBuffering;
+    _srSuspendedErrorMode = _srActiveMode == 'error';
     _stopSessionReplayCapture();
     return true;
   }
@@ -533,12 +632,42 @@ class NewrelicMobile {
 
   bool? _srSuspendedErrorMode;
 
+  _HybridAutoHandoff? _hybridAutoHandoff;
+
+  /// EXPERIMENTAL, test-only (Option C Phase 2, 2026-09-29): hands capture to
+  /// the native agent automatically while a full-screen native screen covers
+  /// Flutter, and back when Flutter returns. The signal is this engine's
+  /// lifecycle: `paused` while the app is still in the foreground means a
+  /// native screen is on top; `paused` with the app in the background is a
+  /// session boundary, handled by the session-reset callback instead.
+  /// [onEvent] receives a line per decision, for logging.
+  void debugEnableHybridAutoHandoff({void Function(String)? onEvent}) {
+    _hybridAutoHandoff ??= _HybridAutoHandoff(this, onEvent)..start();
+  }
+
+  Future<bool> _isAppInForeground() async {
+    try {
+      return await _channel.invokeMethod<bool>('isAppInForeground') ?? true;
+    } on MissingPluginException {
+      return true;
+    }
+  }
+
+  /// EXPERIMENTAL, test-only (2026-10-01): "native graft" PoC. Starts session
+  /// replay capture in an engine that did not call [startAgent], such as a
+  /// second engine embedded in a native screen; the agent is already running.
+  /// This engine's plugin sends its events for its own FlutterView. Revert
+  /// before merge.
+  void debugStartSessionReplayCaptureInThisEngine() {
+    _channel.setMethodCallHandler(_handleNativeCall);
+    unawaited(_initSessionReplayFromNativeConfig());
+  }
+
   /// Returns false if capture isn't running.
   bool debugResyncSessionReplayCapture() {
     if (_srFlushTimer == null) return false;
     _flushSessionReplayBatch();
-    _startSessionReplayCapture(
-        errorMode: _srUploadMode == _SrUploadMode.errorBuffering);
+    _startSessionReplayCapture(errorMode: _srActiveMode == 'error');
     return true;
   }
 
@@ -547,14 +676,18 @@ class NewrelicMobile {
   /// capture forces periodic FullSnapshots below the buffer window so the
   /// buffered slice is always renderable; otherwise events forward immediately.
   void _startSessionReplayCapture({required bool errorMode}) {
-    if (errorMode) {
+    _srActiveMode = errorMode ? 'error' : 'full';
+    // POC: with the native error buffer, error mode forwards immediately (the
+    // agent buffers and flushes on error); only the periodic snapshots differ.
+    final bool dartBuffers = errorMode && !debugSrNativeErrorBuffer;
+    if (dartBuffers) {
       _srUploadMode = _SrUploadMode.errorBuffering;
       _srErrorBuffer = SessionReplayErrorBuffer(windowMs: _srErrorWindowMs);
     } else {
       _srUploadMode = _SrUploadMode.fullImmediate;
       _srErrorBuffer = null;
     }
-    _srAwaitingMeta = !errorMode;
+    _srAwaitingMeta = !dartBuffers;
     _srBatch.clear();
     _srBatchBytes = 0;
     SessionReplay.startSessionReplay(
@@ -579,6 +712,7 @@ class NewrelicMobile {
     _srErrorBuffer = null;
     _srUploadMode = _SrUploadMode.fullImmediate;
     _srAwaitingMeta = false;
+    _srActiveMode = 'off';
   }
 
   @visibleForTesting
