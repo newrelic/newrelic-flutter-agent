@@ -1,15 +1,20 @@
 # Session Replay (Flutter) — Status & Open Decisions
 
 A snapshot of what's built, what's decided, and the open questions to settle
-with the team before going further. Companion docs: `SESSION_REPLAY_DEV.md`
-(dev loop), `SESSION_REPLAY_MASKING.md` (masking spec).
+with the team before going further. **Updated 2026-11-03.** Everything listed as
+built is a **PoC on unmerged branches** (plugin `feature/session-replay`, agent
+`poc/…` branches), not shipped. Companion docs: `SESSION_REPLAY_DEV.md` (dev
+loop), `SESSION_REPLAY_MASKING.md` (masking spec),
+`SESSION_REPLAY_ERROR_MODE_DESIGN.md` (error mode),
+`SESSION_REPLAY_NATIVE_ROADMAP.md` (remaining work, in order).
 
 ---
 
-## 1. What we have today (built, tested, live-validated)
+## 1. What we have today (PoC, unmerged)
 
-The Flutter agent now produces **real rrweb session replay from the Dart
-side** and streams it to a live viewer.
+The PoC produces **real rrweb session replay from the Dart side**, masks it in
+Dart, and forwards it to the native agents, which upload it as a normal
+replay. Player-checked in NR1 on iOS and Android.
 
 - **Capture**: walks Flutter's `RenderObject` tree → an intermediate rep (IR)
   → rrweb. Per-render-type "thingies" (text, image, box, icon, editable)
@@ -22,16 +27,29 @@ side** and streams it to a live viewer.
   test battery + a 1500-seed fuzzer, and **live-validated against the real
   rrweb player** (headless replay confirmed correctness).
 - **FrameProcessor**: first-frame full, then incrementals; full resync on
-  resize or when a diff is too churny.
+  resize or when a diff is too churny; optional forced Meta + FullSnapshot
+  every N seconds (error mode).
 - **Touch capture**: pointer events as rrweb interactions.
+- **Masking engine** (pure Dart): privacy widgets (`NRMaskedRegion`,
+  `NRUnmaskedRegion`, `NRBlock`, `NRMaskKey`) backed by a marker RenderObject,
+  the per-node precedence resolver, the four global flags, class rules by
+  **widget class** (+ a `Type` API for obfuscated builds), the built-in
+  `nr-mask` / `nr-unmask` keys, and passwords always masked.
+- **Native-backed transport**: the config getter and the
+  `recordSessionReplayEvents` ingest on both agents (agent PoC branches), with
+  native capture of the FlutterView suppressed. Dart batches every 1 s or at
+  ~600 KB.
+- **Config push** (behind `debugSrConfigPush`; poll is still the default) and
+  **error mode** two ways: the Dart buffer (default) and native buffers
+  (behind `debugSrNativeErrorBuffer`). See §C4 / §D3.
 - **Perf**: ~1.8 ms p95 end-to-end at ~190 nodes (iOS sim; ~2× on Android
-  emulator) — well within frame budget at 1 fps.
-- **Verified on both iOS and Android.** ~189 tests passing.
+  emulator) — well within frame budget at 1 fps. Real devices unmeasured.
 - **Dev tooling**: live streaming to the team's `rrweb-live-streaming` viewer
   (kept in a git stash; debug-only).
 
-**Not yet built**: masking/privacy, production transport, image pixels, icon
-glyphs, true scroll events.
+**Not yet built**: image pixels, icon glyphs, CustomPaint content, PlatformView
+content, true scroll events. Hybrid / add-to-app apps: only the capture handoff
+experiment (out of v1 for now, A4).
 
 ---
 
@@ -171,6 +189,16 @@ independently. See §4.
   structure enough, or are image pixels + icons required for v1?
 - **A3. Web?** Session replay is mobile-only here (Flutter web → browser
   agent). Confirm we're not expected to cover Flutter web.
+- **A4. Hybrid / add-to-app apps — out of v1 for now.** Native and Flutter
+  screens in one app, embedded Flutter, PlatformViews. Set aside until the
+  rest of v1 is settled; the approach follows AppExp's WebView Support DACI
+  (player-side stitching or a native graft). See the Native Roadmap's
+  hybrid-app section.
+- **A5. Release path — proposed: a limited customer preview** focused on
+  capture and masking, instead of internal dogfood (we don't know of an
+  internal Flutter app; testing so far is the plugin's example app, with
+  open-source Flutter apps next). Performance we can measure ourselves on real
+  devices; the open questions for customers are masking and capture fidelity.
 
 ### B. Transport — **DECIDED: native-backed (2026-06-25)**
 
@@ -193,33 +221,46 @@ settled (see §2.5).
 
 ### C. Native-agent teams (iOS + Android)
 
-*Now committed work items on the chosen native-backed path (§2.5/§B1), not
-contingent explorations: **C2** is the transport/ingest API, **C1** the config
-bridge. We have repo access and will implement both; the remaining "decision"
-is API design, captured in the Native API surface CDD.*
+*Committed work items on the native-backed path (§2.5/§B1). We have repo access
+and can implement them; what's left is API design, captured in the Native API
+surface CDD. C2–C4 are **proposed** until the agent teams confirm.*
 
-- **C1. Masking **config bridge****: a MethodChannel
-  `getSessionReplayConfiguration` returning the resolved
-  `{enabled, mode, recordingMode, 4 mask booleans, maskedClasses[],
-  unmaskedClasses[], maskedKeys[], unmaskedKeys[]}`, plus a harvest-update
-  push. No such bridge exists in the Flutter plugin today. **Readability is
-  asymmetric** (verified in source):
-  - **Android — self-serviceable now.** `AgentConfiguration.getSessionReplayConfiguration()`
+- **C1. Config getter**: a MethodChannel `getSessionReplayConfiguration`
+  returning the resolved `{enabled, mode, recordingMode, 4 mask booleans,
+  maskedClasses[], unmaskedClasses[], maskedKeys[], unmaskedKeys[]}`.
+  **Readability is asymmetric** (verified in source):
+  - **Android — self-serviceable.** `AgentConfiguration.getSessionReplayConfiguration()`
     is `public` on a public class (`AgentConfiguration.java:436`), returning
     the resolved `SessionReplayConfiguration`. The plugin already depends on
     the android-agent, so this is a **plugin-only addition, no agent-team
-    work** (one detail to confirm: obtaining the live `AgentConfiguration`
-    instance). Prototypable immediately.
-  - **iOS — blocked on the agent team.** The public `NewRelic.h` exposes only
+    work**.
+  - **iOS — needs the agent team.** The public `NewRelic.h` exposes only
     the mask/record APIs — **no config getter.** The resolved config lives in
     `NRMAHarvesterConfiguration` / `NRMAHarvestController`, which are **not in
     the public umbrella header**, so a released-framework consumer can't reach
     them. iOS needs a new public getter (e.g. `+ (NSDictionary*) sessionReplayConfiguration`).
-  - So C1 is the real iOS long-lead item, while Android can validate
-    end-to-end server config early.
-- **C2. The `recordSessionReplayEvent` ingest API** (the transport half of the
-  axis; same as B1). Required only on the native-backed path; needed on both
-  platforms.
+  - PoC: built on both (iOS on the agent PoC branch).
+- **C2. The `recordSessionReplayEvents` ingest API** (the transport half of
+  the axis; same as B1), on both platforms. The native agent owns every upload
+  attribute (`isFirstChunk`, `replay.firstTimestamp`/`lastTimestamp`,
+  `rrweb.version`); Dart sends only the rrweb JSON array.
+  **Android — proposed: an agent entry.** `reportSessionReplayData(byte[], Map)`
+  makes the caller build the attributes, so the proposal is a thin agent entry
+  (`SessionReplay.recordSessionReplayEvents`) that builds them itself, like
+  iOS. *Rejected:* the plugin calling `reportSessionReplayData` and building
+  them, which drifts from the agent's contract.
+- **C3. Ingest extras — proposed: all in v1.** A status return
+  (`accepted` / `dropped_disabled` / `dropped_backpressure`) so Dart can
+  throttle; per-session rate and payload caps; an optional `rrwebVersion`
+  param so the tag reflects Flutter's encoder.
+- **C4. Config delivery — proposed: push** (was E6). Each agent fires a
+  "config resolved" callback with the config attached, on the first resolve and
+  on every later update. Dart reads the getter once at startup, then follows
+  the pushes. *Rejected:* Dart polling at startAgent + a timer — it adds
+  latency and can miss later updates. PoC: Android
+  `SessionReplay.addConfigListener`, iOS a `com.newrelic.sessionReplayConfigResolved`
+  notification; on a fresh install the startup read was `off` and the push
+  arrived ~250 ms later.
 
 ### D. Recording mode & sampling ownership
 
@@ -228,29 +269,54 @@ is API design, captured in the Native API surface CDD.*
   to run the capture loop. This holds because native uploads the blobs (B1
   decided **yes**, §2.5); the "Flutter replicates sampling" branch is off the
   table.
+- **D2. Error mode in v1? — open (Product).** Record a rolling ~15 s window
+  and upload it only on error, or ship full-sample only? If in v1, is the
+  replay before a hard crash required?
+- **D3. Where the error buffer lives — leaning native buffers (Option 2),
+  proposed.** Options: (1) a Dart buffer, plus follow-ups for crash context
+  (1b, disk persistence) and native-origin errors (1c, a native → Dart error
+  signal); (2) the agents buffer Flutter's rrweb alongside their own; (3)
+  full-only. Option 2 gets every native error trigger and crash context
+  without Flutter follow-ups, at the cost of agent work that differs per
+  platform. Both 1 and 2 are built in the PoC and player-checked (error flush,
+  session reset, crash recovery); details in `SESSION_REPLAY_ERROR_MODE_DESIGN.md`.
+  The hybrid approach interacts: player-side stitching works with either, the
+  native graft needs native buffers.
 
 ### E. Masking / privacy (detail in `SESSION_REPLAY_MASKING.md`)
 
-- **E1. Build order:** build the **Dart masking engine first**
+- **E1. Build order — done:** the Dart masking engine was built first
   (widgets + resolver + redaction + tests, driven by startup-config flags,
-  **privacy-on by default**) and wire the native server-config bridge (C1)
-  after? Or require the bridge up front? *Recommendation: Dart engine first —
-  it's pure Dart, fully testable now, and unblocks privacy-by-default without
-  waiting on native.*
+  **privacy-on by default**) and the native config bridge (C1) wired after.
 - **E2. TextField (input) when explicitly *unmasked* in custom mode:** emit
   the real typed text (matches native), or always withhold user input for
-  safety? *Recommendation: withhold unless explicitly unmasked.*
-- **E3. Marker mechanism:** back the `NRMaskedRegion`/`NRUnmaskedRegion`/
-  `NRBlock`/`NRMaskKey` widgets with a **custom `RenderObject`** the walker
-  detects by type (vs an Element-tree side-map). *Recommendation: custom
-  RenderObject — robust, no Element back-pointer needed.*
+  safety? *Recommendation: withhold unless explicitly unmasked.* Fields with
+  `obscureText` stay masked either way.
+- **E3. Marker mechanism — built:** the `NRMaskedRegion`/`NRUnmaskedRegion`/
+  `NRBlock`/`NRMaskKey` widgets are backed by a **custom `RenderObject`**
+  (`RenderNRPrivacy`) the walker detects by type. Confirm in API review.
 - **E4. `nrKey`** = a dedicated NR field, **not** Flutter's `Widget.key`
   (avoid clobbering app keys). Confirm in API review.
-- **E5. Class matching** can only match the **concrete widget runtimeType**
-  (Flutter has no cheap runtime supertype chain). Native walks the superclass
-  chain. Acceptable limitation? Document it.
-- **E6. Config delivery:** native→Dart **push** on harvest update (cleaner,
-  more native plumbing) vs Dart **polls** at startAgent + timer.
+- **E5. Class rules — v1, by widget class.** Rules name widget classes
+  (`CreditCardForm`), which aren't in the render tree, so one Element-tree pass
+  per tick (only when class rules exist) maps matching widgets to their render
+  objects and the rule covers that whole subtree, like a privacy marker.
+  Render-object class names still match too. Limits to document: the
+  **concrete `runtimeType` only** (no subclasses; native walks the superclass
+  chain), and `--obfuscate` scrambles class names, so a Dart `Type` API
+  (`addSessionReplayMaskViewType(Type)` / `addSessionReplayUnmaskViewType(Type)`)
+  is the obfuscation-safe alternative. PoC: NR1 Class rules verified on both
+  platforms.
+- **E6. Config delivery** — moved to **C4** (push, proposed).
+- **E7. Built-in keys — built:** `nrKey: 'nr-mask'` / `'nr-unmask'` mask or
+  unmask with no rule, matching the native agents' built-in identifiers/tags
+  (exact, or a `.nr-mask` style suffix as on iOS). Custom mode only, and they
+  can't reveal a password field.
+- **E8. NR1 identifier rules → `nrKey` (proposed).** NR1 override rules by
+  identifier map to `nrKey` through the getter's `maskedKeys` /
+  `unmaskedKeys`, the lists the agents already build from those rules; no
+  Flutter-specific rule type or extra mapping. PoC: verified from NR1 on
+  Android.
 
 ### F. Backend team — confirm intended *defaults*
 
@@ -348,16 +414,21 @@ iOS "replace" code comment is stale. And a claimed `unmask` vs legacy
   treatment as PlatformViews, not a bespoke mapper.
 
   **A cleaner alternative, symmetric with the hybrid-app fix in
-  `SESSION_REPLAY_NATIVE_ROADMAP.md` §11:** instead of blocking the frame
+  `SESSION_REPLAY_NATIVE_ROADMAP.md` (hybrid-app section):** instead of blocking the frame
   encode on an inline base64 `<img>`, the Dart walker could emit a generic
   "content recorded elsewhere — correlate by slot id" placeholder node for
-  the PlatformView (mirroring the slot-id placeholder pattern verified in
-  §11), while the plugin-native screenshot call tags its output with that
+  the PlatformView (mirroring the slot-id placeholder pattern verified for
+  hybrid apps), while the plugin-native screenshot call tags its output with that
   same slot id. This decouples the screenshot's timing from the frame encode
   (useful since screenshotting is comparatively expensive)
   and reuses one correlation primitive for both directions of the
-  native/Flutter mixing problem — content outside Flutter (§11) and native
-  content inside Flutter (here) — rather than two unrelated mechanisms.
+  native/Flutter mixing problem — content outside Flutter (hybrid apps) and
+  native content inside Flutter (here) — rather than two unrelated mechanisms.
+
+  **Under the hybrid approaches** (player-side stitching or the native graft),
+  the native agent records the PlatformView's content itself, so the
+  plugin-native screenshot may not be needed. Hybrid apps are out of v1 for
+  now (A4), so G3 follows that decision.
 
 ### H. Interaction fidelity (deferrable)
 
@@ -404,9 +475,8 @@ to `main`.
   walk step ("called on the main thread"). The difference is what happens
   *after* the walk: that implementation hands the raw snapshot to a
   persistent background isolate for the wireframe-build/serialize step
-  (confirmed by inspecting its public source — see
-  `SESSION_REPLAY_NATIVE_ROADMAP.md` §11's research trail); ours does that
-  step inline, on the main isolate, every tick.
+  (confirmed by inspecting its public source); ours does that step inline,
+  on the main isolate, every tick.
 
   **Current risk is low but unmeasured at scale.** At the baseline in §1
   (~190 nodes, 1.8ms p95 iOS / ~3.6ms Android), this is small against a
@@ -445,24 +515,30 @@ to `main`.
   overhead per frame; and geometry still has to come from the associated
   `RenderObject` when one exists, so Element-tree walking doesn't remove the
   RenderObject dependency, it adds a second tree on top of it.
-- **Not a blocking question.** Our marker-RenderObject workaround
-  (`RenderNRPrivacy`) already ships and works; this is a "would a rewrite buy
-  us enough" question, not something gating current work. Worth revisiting
-  only if a future capability specifically needs widget-level data no
-  RenderObject carries — e.g. recognizing named Material/Cupertino
+- **Partly answered: render walk + targeted Element pass.** Class rules
+  (E5) needed widget classes, so the PoC adds one Element-tree pass per tick,
+  only when class rules exist, that maps matching widgets to their render
+  objects; capture itself stays a RenderObject walk. The marker-RenderObject
+  workaround (`RenderNRPrivacy`) still covers the privacy widgets.
+- **Not a blocking question.** A full switch to an Element walk is a "would a
+  rewrite buy us enough" question, not something gating current work. Worth
+  revisiting only if a future capability specifically needs widget-level data
+  no RenderObject carries — e.g. recognizing named Material/Cupertino
   components as first-class types rather than by their generic backing
   RenderObject.
 
 ---
 
-## 4. Suggested immediate path
+## 4. Suggested immediate path (proposed)
 
-1. **Build the Dart masking engine now** (E1) — privacy-on by default, fully
-   testable, no native dependency.
-2. **In parallel, design + land the native API surface** (§B1/§C1/§C2): the
-   public config getter (iOS especially) and the `recordSessionReplayEvent`
-   ingest hook. This is the "Native API surface for Flutter Session Replay" CDD
-   and the long-lead cross-team work — now decided (native-backed, §2.5), so it
-   moves from *conversation* to *implementation*.
-3. **Defer** image/icon rasterization (G) and true scroll (H) until after
-   masking lands.
+1. **Agree the native API with the agent teams** (§C): the iOS config getter,
+   the ingest API with an Android agent entry (C2), all ingest extras (C3),
+   and config push (C4). Flutter's side of each is prototyped.
+2. **Settle error mode** (D2 scope, D3 buffer — leaning native buffers), then
+   the per-agent buffer work.
+3. **Close the masking API questions** before the API is public (E2, E4, the
+   E5 limits) — a one-way door.
+4. **Limited customer preview** (A5) focused on capture and masking, with
+   real-device performance measured by us first.
+5. **Defer** hybrid apps (A4), image/icon/CustomPaint rasterization (G) and
+   true scroll (H).

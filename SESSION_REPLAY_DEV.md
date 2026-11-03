@@ -48,7 +48,8 @@ no debug-only dependency leaks into production builds.
    flutter run -d <booted-iphone-simulator-id>
    ```
    The app auto-connects to `localhost:3000` on launch (gated behind
-   `kDebugMode`) and emits a Meta + FullSnapshot once per second.
+   `kDebugMode`) and emits a Meta + FullSnapshot, then incremental mutations
+   once per second (nothing for an unchanged frame).
 5. Open the viewer at <http://localhost:5173>. Every navigation /
    interaction in the simulator updates the viewer within ~1 second.
 
@@ -263,9 +264,62 @@ entirely (events go over the socket, not the log).
 - iOS simulator reaches `localhost:3000` on the host Mac directly. A real
   iOS device would need the Mac's LAN IP plus a network reachable from
   the device — adjust the `socket_io.io` URL accordingly.
-- Each tick emits a fresh Meta + FullSnapshot. Real `IncrementalSnapshot`
-  diffing isn't implemented yet — the viewer effectively flips between
-  full snapshots once per second. Fine for the dev loop; not what we'd
-  ship for production transport.
-- Bumping the interval to faster than ~500ms is wasteful right now
-  because the encoder rebuilds the whole tree each tick.
+- Capture emits Meta + FullSnapshot once, then `IncrementalSnapshot`
+  mutations. It re-snapshots on resize or when a diff has more ops than half
+  the node count (`fullSnapshotOpRatio = 0.5`), and every 10 s in error mode.
+- The walk still runs over the whole tree each tick, so an interval much
+  faster than ~500 ms costs proportionally more.
+- Masked text is `*` × length, so a masked value that keeps its length
+  (a counter with fixed-width digits) produces no diff. The viewer shows
+  nothing changing; that's expected, not a stall.
+
+## Native-backed loop (PoC)
+
+The streaming loop above bypasses the native agents. To test the real path
+(Dart → plugin → native ingest → NR1 player) you need the PoC agent branches
+(`poc/native-error-buffer-push` in the `-sr-v2` worktrees, unmerged) and the
+example app pointed at them. Upload a session, then check it in the NR1 player.
+
+**`example/` is never committed** (it carries staging app tokens, agent pins
+and test screens). A backup lives outside the repo at
+`~/Desktop/newrelic/sr-poc-local/`: `git apply` the patch from the repo root
+and copy the untracked files back (see its README).
+
+### Debug flags
+
+Set on `NewrelicMobile.instance` in `example/lib/main.dart`, before `start()`.
+Both default to `false` and are PoC-only:
+
+- `debugSrConfigPush` — read the config getter once, then follow the native
+  push (`onSessionReplayConfigResolved`) instead of polling 30 × 1 s. Needs an
+  agent that posts it (iOS `com.newrelic.sessionReplayConfigResolved`, Android
+  `SessionReplay.addConfigListener`).
+- `debugSrNativeErrorBuffer` — in error mode, forward events immediately and
+  let the native agent buffer them (Option 2) instead of the Dart buffer.
+  Dart still forces a Meta + FullSnapshot every 10 s.
+
+Log tags: `[SR-PUSH]` (Dart, each config delivery and the resulting mode) and
+`SR-NATIVE-BUFFER` (agent side: append, prune, flush). Filter by tag; don't
+dedupe identical lines, since repeated lines are real ticks and hiding them
+makes capture look stalled.
+
+### Test screens
+
+Routes in `example/lib/main.dart` (set `initialRoute` to the one you need;
+currently `'maskkeys'`):
+
+| route | screen | checks |
+|---|---|---|
+| `cddchecks` | `CddChecksScreen` | autorun: error mode end to end, `hasReplay`, session reset via `setUserId`; logs `[CddCheck]` with the native session id |
+| `srchecks` | `SrExtraChecksScreen` | password / unmasked-password / typed input, a ticking counter |
+| `crashcheck` | `CrashCheckScreen` | error-mode buffer survives a crash (a marker file in `systemTemp` stops a re-crash on relaunch) |
+| `maskkeys` | `MaskKeyCheckScreen` + `ClassRuleProbe` | NR1 key rules, built-in `nr-mask`/`nr-unmask`, an NR1 class rule on a widget; sends an error after 15 s so an error-mode buffer uploads |
+
+### Class rules
+
+Class rules are matched by widget class in a pass over the Element tree
+(`masking/class_rule_targets.dart`), which runs only when class rules or
+registered types exist. To test one from NR1, add a Class rule naming
+`ClassRuleProbe`. Don't test class rules on an `--obfuscate` build: names are
+scrambled there (use `addSessionReplayMaskViewType` instead). Details in
+`SESSION_REPLAY_MASKING.md`.

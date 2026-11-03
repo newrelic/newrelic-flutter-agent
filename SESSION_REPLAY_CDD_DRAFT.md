@@ -1,6 +1,6 @@
 # Flutter Session Replay — Change Design Document
 
-> **Local draft (2026-09-28)** for replacing Confluence page 5794890223. Structured
+> **Local draft (2026-09-28, updated 2026-11-03)** for replacing Confluence page 5794890223. Structured
 > per the [New CDD Format (April 2026)](https://newrelic.atlassian.net/wiki/spaces/~ashley/pages/5403508780/New+CDD+Format+April+2026).
 > Everything below is a **proposal**. A proof-of-concept exists and is cited only as
 > evidence of feasibility (see *Early PoC results*); nothing described here is built,
@@ -11,9 +11,9 @@
 | | |
 | --- | --- |
 | **Status** | DRAFT |
-| **Date** | 2026-09-28 |
-| **Effort to reverse** | MEDIUM — capture internals are freely changeable, but the public surface (Dart masking widgets/APIs + two new native agent APIs) becomes a one-way door once released. |
-| **Impact** | MEDIUM — adds session replay to Flutter apps using the existing native SR ingest + NR1 player; two additive native-agent APIs; no new backend or player. |
+| **Date** | 2026-09-28 (updated 2026-11-03) |
+| **Effort to reverse** | MEDIUM — capture internals are freely changeable, but the public surface (Dart masking widgets/APIs + four new native agent APIs: ingest, config getter, suppression flag, session-reset signal) becomes a one-way door once released. |
+| **Impact** | MEDIUM — adds session replay to Flutter apps using the existing native SR ingest + NR1 player; four additive native-agent APIs; no new backend or player. |
 | **Risk Level** | MEDIUM (proposed) — see *Risk level reasoning*. Security may reasonably elevate this given on-screen PII. |
 | **Jira Link to the CDD and SLCRev** | *TBD* — SLCRev review required before default-on. |
 | **Team** | Mobile Agents |
@@ -46,14 +46,6 @@ Flutter customers therefore get no session replay (or an empty one). That's a
 competitive gap and an inconsistency across New Relic's mobile agents. The goal is
 Flutter session replay that emits the **same rrweb format** the native agents emit,
 so the existing ingest pipeline and NR1 player work unchanged.
-
-**Non-goals for v1** (explicit because the main risk is how much on-screen content is exposed):
-
-- **Flutter web.** That's browser-agent territory; see *Session Replay for Flutter web apps proposal* (5206343742). Pending Product confirmation.
-- **Image pixels and icon glyphs.** Rendered as masked placeholders.
-- **PlatformView and CustomPaint contents** (maps, WebViews, ads, charts). Rendered as opaque placeholders; no pixel capture.
-- **Hybrid / add-to-app apps.** Not supported until the scoping problem in *Unknowns* is solved. Must be an explicit rollout exclusion.
-- **True scroll events** (rrweb `source=3`). Scrolling is represented by mutations.
 
 ## Design
 
@@ -114,21 +106,22 @@ Pointer events are captured as rrweb interactions.
 **3. Masking (Dart, before serialization).**
 - Privacy-on by default and **fail-closed**: an unknown node type, an unclassified text-bearing node, a masking error, or a missing masking flag ⇒ masked.
   *Exception:* an absent `maskAllUserTouches` defaults to `false` (touches recorded), matching the cross-platform standard proposed on Open Decisions. Backend to confirm.
-- App controls: marker widgets `NRMaskedRegion`, `NRUnmaskedRegion`, `NRBlock`, `NRMaskKey` (backed by a custom `RenderObject` the walker detects), plus programmatic class/key mask and unmask lists. `nrKey` is a dedicated field, not Flutter's `Widget.key`.
-- Precedence, highest first: `block` > password/`obscureText` > default-mode type globals > mask marker/key/class > unmask marker/key/class > inherited ancestor state > per-widget bool > server bool > mask. Block and password can never be unmasked.
+- App controls: marker widgets `NRMaskedRegion`, `NRUnmaskedRegion`, `NRBlock`, `NRMaskKey` (backed by a custom `RenderObject` the walker detects), plus programmatic class/key mask and unmask lists. `nrKey` is a dedicated field, not Flutter's `Widget.key`. The keys `nr-mask` and `nr-unmask` work with no rule configured, as on native (custom mode only).
+- NR1 override rules (`custom_masking_rules`, by tag or class) are already merged by the agents into the class/key lists Dart reads, so they need no extra mapping.
+- Precedence, highest first: `block` > password/`obscureText` > default-mode type globals > mask marker/key/class > unmask marker/key/class > inherited ancestor state > per-widget bool > server bool > mask. Block and password can never be unmasked. Password means any field with `obscureText: true` (passwords, PINs, CVVs), like native's secure-entry and password input types.
 - Rendering: masked text → `*` × length (layout kept); masked image → grey box; block → childless node.
-- Class matching uses the concrete `runtimeType` only (no supertype walk, unlike native).
+- Class rules match **widget classes**: a pass over the Element tree (only when class rules exist) maps each matching widget to its render object, and the rule covers that subtree. Exact class name (a generic `Foo<int>` also matches `Foo`), no subclass matching, unlike native. Render class names (`RenderParagraph`) also work. `--obfuscate` scrambles class names, so name rules can't match there; `addSessionReplayMaskViewType(Type)` / `…UnmaskViewType(Type)` match by Dart type and still work.
 
 **4. Config and recording mode (native-owned, read by Dart).** At `startAgent`, Dart
 reads the native agent's resolved SR config: enabled, masking mode, recording mode
 (`off | error | full`), four masking flags, and four class/key lists. Recording mode
 only resolves after `/connect`, so Dart polls (1 s interval, up to 30 attempts) until
 the mode leaves `off`. **Dart makes no sampling decision of its own.** A native→Dart
-push is a proposed follow-up (see *Unknowns*).
+push is a proposed follow-up.
 
 **5. Upload modes.**
 - `full`: Dart batches events (flushed every 1 s or at ~600 KB before gzip) and forwards them to the native ingest. Every capture run's first chunk must start with Meta, since the player rejects one that doesn't. Touch capture can emit before the first frame, so anything before the run's first Meta is dropped.
-- `error`: keep a rolling ~15 s window and upload it only when an error happens, then switch to `full` for the rest of the session. Where that buffer lives is the main open design choice for error mode, because the two agents are built differently. See *Error mode: options* below. **Proposed: Option 1 (Dart buffer)**, with 1b and 1c as follow-ups.
+- `error`: keep a rolling ~15 s window and upload it only when an error happens, then switch to `full` for the rest of the session. Where that buffer lives is the main open design choice for error mode, because the two agents are built differently. See *Error mode: options* below. **Leaning: Option 2 (native buffers).**
 
 **6. Transport (native-owned).** The native agent owns every upload attribute:
 `isFirstChunk`, `replay.firstTimestamp` / `lastTimestamp` (derived from the events),
@@ -140,6 +133,9 @@ This keeps the upload contract in one place per platform.
 view-tree capture while still accepting forwarded events. The native ingest gate keys
 off the **config-derived** recording mode (`!= off`), not whether the native capture
 loop is running.
+*For hybrid apps (see* Unknowns*): capture handoff switches suppression on and off as
+the user moves between Flutter and native screens; under player-side stitching or the
+native graft, suppression is removed.*
 
 **8. Session lifecycle.** When the native session rolls over (background timeout,
 4-hour restart, `setUserId`), the agent resets `isFirstChunk`. A new native→plugin
@@ -163,12 +159,12 @@ releases 7.8.0 and 7.8.1; iOS is at 7.7.7+.)*
 
 | | iOS agent | Android agent |
 | --- | --- | --- |
-| Where the buffer lives | In memory, `rawFrames` in `NRMASessionReplay`, persisted to disk for crash recovery | A working file of events (`SessionReplayFileManager`) |
-| What the buffer holds | Native **view-tree frames**, converted to rrweb only at upload | **rrweb events** |
+| Where the buffer lives | In memory, `rawFrames` in `NRMASessionReplay`. A disk copy is written as rrweb on every frame (`processFrameToFile`) and used only for crash recovery. | A working file of events (`SessionReplayFileManager`) |
+| What the buffer holds | In memory: native **view-tree frames**, converted to rrweb only at upload. On disk: rrweb. | **rrweb events** |
 | How it prunes | By frame date; tracks full-snapshot frame indices | By event `timestamp` (doesn't care where an event came from) |
-| Can Flutter's rrweb join it? | **No.** Nothing to convert, and the pruning logic runs on frames. Needs a parallel rrweb buffer or a refactor. | **Yes.** Append to the same file; existing prune and flush work unchanged. |
+| Can Flutter's rrweb join it? | **Not the in-memory buffer.** Nothing to convert, and the pruning logic runs on frames. Needs a parallel rrweb buffer, the rrweb frame files, or a refactor. | **Yes.** Append to the same file; existing prune and flush work unchanged. |
 | Handled error → upload | Wired: `recordError`, `recordHandledException`, `recordHandledExceptionWithStackTrace`, `logError`, and `logErrorObject` call `sessionReplayOnError` → switch to full + flush | Wired: `recordHandledException`, `recordJavaScriptError`, `logError`, and `log(ERROR)` call `SessionReplay.onError()` → switch to full. Only the network-request-error trigger is still a TODO. |
-| Does a Flutter error reach it? | Yes: Dart `recordError` → native `recordError` | Yes: Dart `recordError` → plugin → `NewRelic.recordHandledException` |
+| Does a Flutter error reach it? | Yes: Dart `recordError` → plugin → `recordHandledExceptionWithStackTrace` | Yes: Dart `recordError` → plugin → `NewRelic.recordHandledException` |
 | Crash → upload | Wired (restored from disk on next launch) | Wired (`CrashSessionReplayHandler`), plus `SessionReplayOrphanRecoverer`: buffer files left by a session that died abnormally are uploaded on next launch, credited to the dead session |
 
 **Prerequisite for every option:** capture must emit a fresh FullSnapshot more
@@ -176,7 +172,7 @@ often than the window length (proposed: every 10 s for a 15 s window). Both agen
 and the Dart buffer prune by age, so without it a buffered slice would start with
 incrementals that can't be rendered.
 
-#### Option 1 — Dart-side buffer (proposed)
+#### Option 1 — Dart-side buffer
 Dart holds the rolling window in memory. It flushes through the normal ingest call
 when Flutter's error hooks fire (`runZonedGuarded`, `FlutterError.onError`,
 `recordError`), then switches to `full`. The only native change is that each
@@ -191,13 +187,15 @@ Follow-ups that close Option 1's gaps without moving the buffer native:
 - **1b — Disk persistence (Dart).** Periodically write the buffer to app-private storage and upload it on next launch if the agent reports a crash. Restores crash context; stays cross-platform; reimplements what the native crash handlers already do.
 - **1c — Native "error happened" signal to Dart.** When the agent records an error or switches to `full` for any reason, notify the plugin (same pattern as the session-reset callback), and Dart flushes. Keeps Dart and native from disagreeing about the mode. Small agent change per platform.
 
-#### Option 2 — Native buffers, per platform
+#### Option 2 — Native buffers, per platform (leaning)
 Route Flutter's rrweb into each agent's own error buffer and reuse its triggers and
-crash handling.
+crash handling. Dart forwards immediately in `error` mode and keeps the 10 s
+Meta + FullSnapshot cadence.
 - **Android (2A):** in `error` mode, the ingest call appends to the working file instead of uploading. Modest agent work. The existing sliding-window prune, error→full flush, crash handler, and orphan recovery would then cover Flutter's events unchanged.
 - **iOS, either:**
-  - **(2B-i) Parallel rrweb buffer:** reimplement the pruning, full-snapshot tracking, disk persistence, and flush for rrweb alongside `rawFrames`. Larger.
-  - **(2B-ii) Refactor the buffer to hold rrweb:** native capture and Flutter share one buffer. Cleanest long term; a core agent change and the agent team's call.
+  - **(2B-i) Parallel rrweb buffer:** pruning, full-snapshot tracking, disk persistence, and flush for rrweb alongside `rawFrames`. The rrweb frame files the agent already writes for crash recovery could serve as this buffer, flushed live on error.
+  - **(2B-ii) Refactor the buffer to hold rrweb:** native capture and Flutter share one buffer (for example, the rrweb frame files become the source of truth). Cleanest long term; a core agent change and the agent team's call.
+- The error flush must be chunked under the agent's 1 MB per-upload cap; larger uploads are dropped, not split.
 - **Pros:** Crash context and every native error trigger come for free; behaves exactly like native SR.
 - **Cons:** Two different implementations; the most agent-team work; ships only when both agents are ready.
 
@@ -214,26 +212,41 @@ happens, which contradicts the customer's config and costs them ingest.
 | | 1 Dart buffer | 1 + 1b + 1c | 2 Native buffers | 3 Full-only |
 | --- | --- | --- | --- | --- |
 | Handled Dart errors | ✅ | ✅ | ✅ | — |
+| Uncaught Dart errors | ✅* | ✅* | ✅* | — |
+| Logged Dart errors | ❌ | ✅ via 1c | ✅ | — |
 | Native-origin errors | ❌ | ✅ | ✅ | — |
 | Crash context | ❌ | ✅ | ✅ | — |
+| Network request failures | ❌ | ❌ | ❌ (not a native trigger; Android's is a TODO) | — |
+| App hangs/ANRs | ❌ | ❌ | ❌ | — |
 | Same behavior on iOS and Android | ✅ | ✅ | ❌ | ✅ |
 | Agent-team work | Gate change | Gate + error signal | Large (iOS) / modest (Android) | None |
+
+\* Only if the app starts the agent with `start(config, runApp)`, which installs
+Flutter's error hooks.
 
 Note that both agents already switch to `full` natively when a Flutter error is
 recorded. What Option 1 lacks is the reverse direction: Dart doesn't learn about
 errors raised on the native side. So 1c is mostly plumbing an existing native event
 back to Dart, not new detection logic.
 
+If a hybrid-app approach is adopted (see *Unknowns*): under player-side stitching,
+Option 1 stays. Each side buffers its own stream, and the two must flush together,
+which makes 1c required (and 1b needed for crash context). Under the native graft,
+error mode moves native. Flutter forwards immediately and native buffers both
+together, which replaces Option 1 and needs an iOS buffer that can hold rrweb.
+
 **Decision needed:** Product: is error mode in v1, and is crash context required?
-Agent teams: whether they'd accept 1c, and for Option 2, iOS 2B-i vs 2B-ii.
+Agent teams: whether they'd take on native buffering (Option 2), and on iOS, 2B-i vs
+2B-ii. If Option 1 is chosen instead, whether they'd accept 1c.
 Detail: `SESSION_REPLAY_ERROR_MODE_DESIGN.md`.
 
 **Early PoC results.** A proof-of-concept on unmerged branches (the plugin plus one
 branch in each agent repo, built locally) was used to test feasibility against a
 staging account:
-- Forwarded events uploaded and rendered in the NR1 player on iOS; on Android, SessionReplay events arrived in NR.
+- Forwarded events uploaded and rendered in the NR1 player on both platforms.
 - Incremental mutations were validated by an apply-invariant test suite, a 1,500-seed fuzzer, and a headless rrweb player.
-- On iOS, the error-mode buffer → send-on-error → switch-to-full path produced a renderable first chunk. Android not yet tried.
+- Option 2 with config push, on both platforms: no uploads while buffering, one flush on error starting at Meta + FullSnapshot, then `full`. Sessions without an error uploaded nothing. A crash in `error` mode was recovered on next launch (Android with no agent change; iOS by persisting the buffer in the agent's frame-file layout). All checked in the NR1 player.
+- Class rules by widget class and NR1 override rules (tag and class) masked Flutter content on both platforms.
 - ~1.8 ms p95 per tick at ~190 nodes on an iOS simulator (roughly 2× on the Android emulator). **Not measured on real devices.**
 - Hybrid apps: native ↔ Flutter capture handoff with real native screens, triggered automatically from Flutter's lifecycle, rendered correctly in the NR1 player on both platforms, including a session that starts on a native screen after a background (with test-only agent patches; see *Unknowns*).
 
@@ -249,9 +262,9 @@ The PoC isn't reviewed by either agent team and isn't evidence of production rea
 | **Supportability** | Missing native APIs (older agent) are detected as `MissingPluginException` and replay stays off. |
 | **Compatibility** | The plugin and the native agent release separately. The agent has to ship the new APIs before the plugin can use them; the plugin then pins a minimum agent version. |
 | **Billing / metering** | Same per-byte model as native SR. Adds replay volume from Flutter apps. No new billing events. |
-| **One-way doors** | The Dart masking API and the two native APIs. Capture internals are not. |
+| **One-way doors** | The Dart masking API and the four native APIs (ingest, config getter, suppression flag, session-reset signal). Capture internals are not. |
 | **What customers see** | Flutter sessions appear in the existing NR1 replay UI, with masked text/images and placeholder boxes for PlatformViews. |
-| **Impact on other teams** | Both agent teams take on two additive APIs plus suppression and a session-reset callback. No backend or player changes expected (to confirm). |
+| **Impact on other teams** | Both agent teams take on the four additive APIs, plus native error buffering if Option 2 is chosen. No backend or player changes expected (to confirm). |
 
 #### Pros
 
@@ -259,20 +272,18 @@ The PoC isn't reviewed by either agent team and isn't evidence of production rea
 - Reuses native upload, offline storage, retry, sampling, and config. Consistent with every other NR mobile agent.
 - Semantic DOM → small diffable payloads and per-widget masking, not an image per frame.
 - Masking in Dart → raw content never crosses the Dart→native boundary or the network.
-- Error mode needs no native buffer; each agent only relaxes its ingest gate.
 
 #### Cons
 
 - Extractors have to track Flutter's render-object types as the framework evolves.
-- Blind inside PlatformViews and CustomPaint.
+- Blind inside CustomPaint, and inside PlatformViews while native capture is suppressed.
 - Native suppression is process-wide, which breaks hybrid apps (see *Unknowns*).
 - Cross-team dependency: nothing ships until both agents release the new APIs.
 - Real-device performance is unproven.
-- The error-mode buffer is lost on a hard crash.
 
 #### Rollout
 
-1. Agent teams review and land the native APIs (ingest, config getter, suppression, session-reset callback); agents release.
+1. Agent teams review and land the native APIs (ingest, config getter, suppression, session-reset callback, plus native error buffering if Option 2); agents release.
 2. Plugin lands behind a flag, **off by default**, with a minimum-agent-version pin.
 3. Internal dogfood (see *Customer Zero*).
 4. Default-on only after: real-device performance budget met, masking verified on both platforms, error mode tested end-to-end on both platforms, SLCRev sign-off, and hybrid/add-to-app either supported or explicitly excluded.
@@ -285,7 +296,7 @@ rrweb replay, and manual E2E per platform against staging.
 | Security Control | Implementation Details |
 | --- | --- |
 | Authentication | Inherited from the native agent's existing app-token authenticated upload and `/connect`. No new credentials. |
-| Encryption at rest | Only in the native agent's existing offline SR store (app-private storage). Dart buffers are in memory only. Confirm TTL and clear-on-opt-out with agent teams. |
+| Encryption at rest | Only in the native agent's existing offline SR store and, under Option 2, its error-mode buffer files (app-private storage). Dart buffers are in memory only. Confirm TTL and clear-on-opt-out with agent teams. |
 | Encryption in transit | TLS via the native agent's existing uploader. Dart↔native is in-process. |
 | Secret management | None added. |
 | Regions | Whatever the native agent's collector configuration uses (US, EU, FedRAMP), unchanged. |
@@ -356,15 +367,19 @@ extensions proposed for agent-team review.
 | `sessionReplayConfiguration` (getter) | Returns the resolved config as a dictionary (shape below). Android can reuse the public `AgentConfiguration.getSessionReplayConfiguration()`; iOS needs a new public getter. | Immutable snapshot, safe from any thread; versioned key schema. |
 | `setSessionReplayExternalCaptureSource(Bool)` | Process-wide: suppresses native view-tree capture while ingest stays on. | Make it bidirectional for hybrid apps: `true` uploads native's segment and stops capture, `false` restarts it in the config-derived mode, never changing the mode (PoC-proven), or replace it with the WebView DACI's mechanism (see *Unknowns*). |
 | Session-start notification | iOS notification / Android listener fired when the SR session resets. | — |
-| Config-resolved notification | — | Push when `/connect` resolves SR config, replacing the Dart poll. |
+| Config-resolved notification | iOS notification `com.newrelic.sessionReplayConfigResolved` / Android `SessionReplay.addConfigListener`; on each, the plugin reads the getter and forwards the config to Dart. | Push when `/connect` resolves SR config and on every later update, replacing the Dart poll. |
+| Error-mode buffering (Option 2) | In `error` mode the ingest call buffers instead of uploading (Android: the working file; iOS: an rrweb buffer persisted in the frame-file layout), flushed by the agent's own error triggers. | Chunk the flush under the 1 MB per-upload cap; iOS 2B-i vs 2B-ii. |
 
 **Plugin MethodChannel (`newrelic_mobile`).** `recordSessionReplayEvents`
 (Dart→native, `{eventsJSON}`), `getSessionReplayConfiguration` (Dart→native),
-`onSessionReplaySessionReset` (native→Dart).
+`onSessionReplaySessionReset` (native→Dart), `onSessionReplayConfigResolved`
+(native→Dart, proposed).
 
 **Dart public API (new, plugin).** Marker widgets `NRMaskedRegion`, `NRUnmaskedRegion`,
 `NRBlock`, `NRMaskKey`; `addSessionReplayMaskViewClass` / `…UnmaskViewClass`,
-`addSessionReplayMaskViewKey` / `…UnmaskViewKey`; local masking config on `Config`.
+`addSessionReplayMaskViewType` / `…UnmaskViewType` (by Dart type, obfuscation-safe),
+`addSessionReplayMaskViewKey` / `…UnmaskViewKey`; built-in keys `nr-mask` /
+`nr-unmask`; local masking config on `Config`.
 
 **Object definitions.**
 
@@ -387,9 +402,9 @@ the PoC; Android isn't verified.
 
 **Unknowns** (full list on [Open Decisions](https://newrelic.atlassian.net/wiki/spaces/APM/pages/6154256605/Flutter+Session+Replay+Open+Decisions)):
 
-- **Hybrid / add-to-app apps.** Native suppression is process-wide, so after a user visits any Flutter screen, native-only screens get no replay for the rest of the process. The same class of problem (opaque region + separately captured content) is being decided for WebViews in AppExp's [WebView Support DACI](https://newrelic.atlassian.net/wiki/spaces/APPEXP/pages/5587108409/DACI+Mobile+SR+WebView+Support+Approach) (proposed: player-side stitching by `slotId`). We should join that decision rather than invent a separate mechanism; the open question is whether it will be generic enough to cover Flutter. **A second approach, proven in the PoC (2026-09-29, player-verified on both platforms), now automatic:** hand capture between native and Flutter as the user navigates. The plugin watches Flutter's own lifecycle plus app state: Flutter `paused` while the app stays in the foreground means a full-screen native screen is on top, so Flutter suspends and native records; `resumed` hands back, with a fresh Flutter Meta + FullSnapshot (without it the replay goes blank from the handoff on). Each agent needs a bidirectional `externalCaptureSource` that never changes the recording mode. This covers alternating full-screen native and Flutter screens. It does **not** cover partial native overlays (no lifecycle signal on iOS, only `inactive` on Android), PlatformViews, or Flutter embedded in part of a native screen (the embedded engine has no capture and native sees its surface as opaque); those need the DACI's approach. If that approach is used, it stays one session with several streams linked by a slot id: no new transport, but a stream id on each upload, `isFirstChunk` per stream, capture per Flutter engine, and a player that joins the streams. Full results are in the Native Agent Roadmap's hybrid-app section.
-- **PlatformViews inside Flutter.** The mirror image of the above. Candidate fix: a slot placeholder from Dart plus a plugin-native screenshot of that view.
-- **Native API shape.** Whether the agent teams accept the contract above, including an attribute-owning Android ingest entry and the live `AgentConfiguration` instance.
+- **Hybrid / add-to-app apps.** Native suppression is process-wide, so after a user visits any Flutter screen, native-only screens get no replay for the rest of the process. The same class of problem (opaque region + separately captured content) is being decided for WebViews in AppExp's [WebView Support DACI](https://newrelic.atlassian.net/wiki/spaces/APPEXP/pages/5587108409/DACI+Mobile+SR+WebView+Support+Approach) (proposed: player-side stitching by `slotId`). We should join that decision rather than invent a separate mechanism; the open question is whether it will be generic enough to cover Flutter. **A second approach, proven in the PoC (2026-09-29, player-verified on both platforms), now automatic:** hand capture between native and Flutter as the user navigates. The plugin watches Flutter's own lifecycle plus app state: Flutter `paused` while the app stays in the foreground means a full-screen native screen is on top, so Flutter suspends and native records; `resumed` hands back, with a fresh Flutter Meta + FullSnapshot (without it the replay goes blank from the handoff on). Each agent needs a bidirectional `externalCaptureSource` that never changes the recording mode. This covers alternating full-screen native and Flutter screens. It does **not** cover partial native overlays (no lifecycle signal on iOS, only `inactive` on Android), PlatformViews, or Flutter embedded in part of a native screen (the embedded engine has no capture and native sees its surface as opaque); those need the DACI's approach. If that approach is used, it stays one session with several streams linked by a slot id: no new transport, but a stream id on each upload, `isFirstChunk` per stream, capture per Flutter engine, and a player that joins the streams. Full results: Native Agent Roadmap, Phase 3.
+- **PlatformViews inside Flutter.** The mirror image of the above. Under either native graft or player-side stitching, native keeps recording and records the PlatformView like any other native view, so no screenshots are needed. Only if native capture stays suppressed would the plugin need to capture an image of the view.
+- **Native API shape.** Whether the agent teams accept the contract above, including an attribute-owning Android ingest entry.
 - **Backend defaults.** `mode`, `maskAllUserTouches`, and `error_sampling_rate` defaults differ between and within platforms. Also whether Flutter SR needs its own entitlement.
 - **Product scope.** v1 fidelity bar, timeline, whether error mode is in v1, whether hybrid apps are in scope.
 - **Real-device performance** and whether diff/encode needs to move to a background isolate.
@@ -405,9 +420,11 @@ These controls or behaviours are part of the design above but were **not in the 
 - Pause capture on `inactive`/`paused` and send the last batch when the app goes to the background (threat I-lifecycle).
 - Native ingest status codes, rate caps, and payload caps (threats S and D on A4).
 - Minimum-agent-version check at `startAgent`; today only a missing method is handled.
-- Config push; the PoC polls for up to 30 s.
-- Error mode tested end-to-end on Android.
-- Error-mode follow-ups 1b (disk persistence) and 1c (native error signal). The PoC only flushes on Dart-side errors.
+- Config push is behind a debug flag; the default path still polls for up to 30 s.
+- Option 1 follow-ups 1b (disk persistence) and 1c (native error signal); Option 2 was prototyped instead.
+- Chunking the Option 2 error flush under the 1 MB per-upload cap.
+- Pause: after a native `pauseReplay`, an error doesn't restart recording, and on iOS the config getter and ingest gate don't reflect the pause. No public Dart `pauseReplay` / `recordReplay` yet.
+- Obfuscated builds: name-based class rules can't match, and the walker finds the navigator overlay by its class name (`_RenderTheater`), which obfuscation renames. Needs a name-free check.
 - **Android: no replay on the first launch after install** (upstream, not Flutter-specific). The agent only creates its SR reporter at startup when SR is already enabled in the persisted config (`68a4d31b`), so when `/connect` enables SR on a fresh install, every upload (native and Flutter) fails for that process. To report to the Android agent team.
 - **Android: native's last segment is lost when the app goes to the background** (seen in the hybrid PoC; iOS uploads it). Suspected: the SR working file is cleared on background before it's harvested. Likely affects native-only apps too.
 - **iOS sampling seed.** `isSessionReplaySampled` compares `seed <= rate`, and the seed defaults to 0 until it's generated. At a near-zero rate, reading the mode before the seed exists wrongly gives `full`. Native iOS generates the seed before its own mode check, so the PoC most likely hit this because its config getter is polled early. Proposed fix: the getter waits for, or forces, seed generation, plus a defensive upstream guard.
@@ -416,12 +433,11 @@ These controls or behaviours are part of the design above but were **not in the 
 
 | Team Name | Work | Jira Epic/Feature |
 | --- | --- | --- |
-| Mobile Agents — Flutter | Plugin (capture, masking, transport, error buffer) | *TBD* |
-| iOS agent | Ingest API, public config getter, suppression, session-reset notification, ingest gate | *TBD* |
-| Android agent | Attribute-owning ingest entry, suppression, session-reset listener, ingest gate | *TBD* |
-| SR backend / ingest | Confirm defaults and entitlement; no changes expected | *TBD* |
-| NR1 SR player | Confirm conformance; PlatformView support (and Option A for hybrid apps) depends on the WebView DACI | *TBD* |
-| AppExp (WebView DACI) | Coordinate on the slot/stitching mechanism | — |
+| Mobile Agents — Flutter | Plugin (capture, masking, transport, error mode) | *TBD* |
+| iOS agent | Ingest API, public config getter, config push, suppression, session-reset notification, ingest gate; rrweb error buffer if Option 2 | *TBD* |
+| Android agent | Attribute-owning ingest entry, config listener, suppression, session-reset listener, ingest gate; working-file buffering if Option 2 | *TBD* |
+| AppExp | Remove the "Your framework is not supported" gate for Flutter in NR1; player conformance; coordinate on the WebView DACI's stitching mechanism | *TBD* |
+| Docs | Flutter session replay setup, masking widgets and their limits | *TBD* |
 
 ## Decision
 
