@@ -14,7 +14,14 @@ class SessionReplayLocalConfig {
   final Set<String> maskedKeys = <String>{};
   final Set<String> unmaskedKeys = <String>{};
 
+  /// Widget types registered in code. Unlike class names, these still match
+  /// in `--obfuscate` builds.
+  final Set<Type> maskedTypes = <Type>{};
+  final Set<Type> unmaskedTypes = <Type>{};
+
   void addMaskClass(String className) => maskedClasses.add(className);
+  void addMaskType(Type type) => maskedTypes.add(type);
+  void addUnmaskType(Type type) => unmaskedTypes.add(type);
   void addUnmaskClass(String className) => unmaskedClasses.add(className);
   void addMaskKey(String key) => maskedKeys.add(key);
   void addUnmaskKey(String key) => unmaskedKeys.add(key);
@@ -25,5 +32,7 @@ class SessionReplayLocalConfig {
     unmaskedClasses.clear();
     maskedKeys.clear();
     unmaskedKeys.clear();
+    maskedTypes.clear();
+    unmaskedTypes.clear();
   }
 }

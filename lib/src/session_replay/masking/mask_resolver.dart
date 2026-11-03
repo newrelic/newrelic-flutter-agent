@@ -46,6 +46,11 @@ class MaskResolver {
   bool _isPassword(RenderObject node) =>
       node is RenderEditable && node.obscureText;
 
+  /// Built-in keys honored without any rule, matching the native agents:
+  /// exact (iOS and Android) or a `.nr-mask` style suffix (iOS).
+  static bool _isBuiltInKey(String? key, String builtIn) =>
+      key != null && (key == builtIn || key.endsWith('.$builtIn'));
+
   MaskDecision resolve({
     required RenderObject node,
     required String irType,
@@ -77,20 +82,28 @@ class MaskResolver {
 
     // 4. mask marker.
     if (ctx.maskMarker == true) return mask();
-    // 5. masked key.
-    if (ctx.nrKey != null && config.maskedKeys.contains(ctx.nrKey)) {
+    // 5. masked key: the built-in `nr-mask` (as on native iOS/Android) or a
+    //    key on the masked list.
+    if (_isBuiltInKey(ctx.nrKey, 'nr-mask') ||
+        (ctx.nrKey != null && config.maskedKeys.contains(ctx.nrKey))) {
       return mask();
     }
-    // 6. masked class (concrete runtimeType only).
-    if (config.maskedClasses.contains(renderType)) return mask();
+    // 6. masked class: inside a widget matched by a masked class rule, or this
+    //    render object's own concrete runtimeType.
+    if (ctx.classMask == true || config.maskedClasses.contains(renderType)) {
+      return mask();
+    }
     // 7. unmask marker.
     if (ctx.maskMarker == false) return show();
-    // 8. unmasked key.
-    if (ctx.nrKey != null && config.unmaskedKeys.contains(ctx.nrKey)) {
+    // 8. unmasked key: the built-in `nr-unmask` or a key on the unmasked list.
+    if (_isBuiltInKey(ctx.nrKey, 'nr-unmask') ||
+        (ctx.nrKey != null && config.unmaskedKeys.contains(ctx.nrKey))) {
       return show();
     }
-    // 9. unmasked class.
-    if (config.unmaskedClasses.contains(renderType)) return show();
+    // 9. unmasked class (widget class rule or render runtimeType).
+    if (ctx.classMask == false || config.unmaskedClasses.contains(renderType)) {
+      return show();
+    }
     // 10. inherited ancestor mask — kept nearest by push(), so already handled
     //     by tiers 4/7. (Intentional no-op; retained for spec fidelity.)
     // 11. per-region type override.

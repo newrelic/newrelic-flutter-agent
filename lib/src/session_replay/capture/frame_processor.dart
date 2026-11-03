@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../ir/ir_node.dart';
+import '../masking/class_rule_targets.dart';
 import '../masking/config_source.dart';
 import '../masking/mask_resolver.dart';
 import '../masking/session_replay_masking_config.dart';
@@ -70,12 +71,14 @@ class FrameProcessor {
   /// processes it. This is the intended driver — it makes the stable-id
   /// contract automatic.
   List<RrwebEvent> processCurrentFrame({required int timestamp}) {
-    final root = WidgetsBinding.instance.rootElement?.renderObject;
+    final rootElement = WidgetsBinding.instance.rootElement;
+    final root = rootElement?.renderObject;
     if (root == null) return const [];
+    final config = SessionReplayConfigSource.effective(maskingConfig);
     final walker = RenderWalker(
       idRegistry: _registry,
-      resolver: MaskResolver(
-          SessionReplayConfigSource.effective(maskingConfig)),
+      resolver: MaskResolver(config),
+      classTargets: classRuleTargetsFor(rootElement!, config),
     );
     final ir = walker.walk(root);
     if (ir == null) return const [];

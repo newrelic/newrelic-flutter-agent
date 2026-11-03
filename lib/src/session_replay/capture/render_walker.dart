@@ -21,10 +21,16 @@ class RenderWalker {
   /// keep this list small.
   final List<IRRect> touchBlockRects = <IRRect>[];
 
+  /// Render objects produced by widgets that match a class rule, from
+  /// `classRuleTargets` (`true` = mask, `false` = unmask). Applied to the
+  /// whole subtree below each one.
+  final Map<RenderObject, bool> classTargets;
+
   RenderWalker({
     ThingyRegistry? registry,
     NodeIdRegistry? idRegistry,
     MaskResolver? resolver,
+    this.classTargets = const <RenderObject, bool>{},
   })  : registry = registry ?? ThingyRegistry.defaults(),
         idRegistry = idRegistry ?? NodeIdRegistry(),
         // Fail-closed: with no resolver wired, everything is privacy-on.
@@ -35,6 +41,9 @@ class RenderWalker {
 
   IRNode? _walk(RenderObject node, PrivacyContext ctx) {
     if (node is RenderOffstage && node.offstage) return null;
+
+    final classRule = classTargets[node];
+    if (classRule != null) ctx = ctx.push(classMask: classRule);
 
     // Privacy marker: fold its flags into the context and treat it as a
     // passthrough. We never allocate an IRNode for the marker itself — a

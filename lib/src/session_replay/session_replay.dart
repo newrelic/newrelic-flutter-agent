@@ -8,6 +8,7 @@ import 'capture/frame_processor.dart';
 import 'capture/node_id_registry.dart';
 import 'capture/render_walker.dart';
 import 'ir/ir_node.dart';
+import 'masking/class_rule_targets.dart';
 import 'masking/config_source.dart';
 import 'masking/mask_resolver.dart';
 import 'masking/session_replay_masking_config.dart';
@@ -33,12 +34,14 @@ class SessionReplay {
     NodeIdRegistry? idRegistry,
     SessionReplayMaskingConfig? maskingConfig,
   }) {
-    final root = WidgetsBinding.instance.rootElement?.renderObject;
+    final rootElement = WidgetsBinding.instance.rootElement;
+    final root = rootElement?.renderObject;
     if (root == null) return null;
+    final config = SessionReplayConfigSource.effective(maskingConfig ?? _config);
     return RenderWalker(
       idRegistry: idRegistry,
-      resolver: MaskResolver(
-          SessionReplayConfigSource.effective(maskingConfig ?? _config)),
+      resolver: MaskResolver(config),
+      classTargets: classRuleTargetsFor(rootElement!, config),
     ).walk(root);
   }
 

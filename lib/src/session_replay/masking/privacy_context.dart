@@ -13,6 +13,11 @@ class PrivacyContext {
   /// `false` = `NRUnmaskedRegion`, `null` = none.
   final bool? maskMarker;
 
+  /// Nearest ancestor widget matched by a class rule: `true` = masked class,
+  /// `false` = unmasked class, `null` = none. Set from the widget-tree pass
+  /// (see `class_rule_targets.dart`), since widgets aren't render objects.
+  final bool? classMask;
+
   /// Nearest ancestor `NRMaskKey` value (deeper overrides shallower).
   final String? nrKey;
 
@@ -25,6 +30,7 @@ class PrivacyContext {
   const PrivacyContext({
     this.blocked = false,
     this.maskMarker,
+    this.classMask,
     this.nrKey,
     this.typeText,
     this.typeInput,
@@ -43,6 +49,7 @@ class PrivacyContext {
   PrivacyContext push({
     bool block = false,
     bool? mask,
+    bool? classMask,
     String? nrKey,
     bool? maskApplicationText,
     bool? maskUserInputText,
@@ -52,6 +59,7 @@ class PrivacyContext {
     return PrivacyContext(
       blocked: blocked || block,
       maskMarker: mask ?? maskMarker,
+      classMask: classMask ?? this.classMask,
       nrKey: nrKey ?? this.nrKey,
       typeText: maskApplicationText ?? typeText,
       typeInput: maskUserInputText ?? typeInput,

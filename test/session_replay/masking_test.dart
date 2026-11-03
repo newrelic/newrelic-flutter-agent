@@ -265,4 +265,45 @@ void main() {
       expect(p.masked, isTrue);
     });
   });
+
+  group('built-in keys (nr-mask / nr-unmask, as on native)', () {
+    testWidgets('nr-mask masks with no rule configured', (t) async {
+      await t.pumpWidget(_ltr(const NRMaskKey(nrKey: 'nr-mask', child: Text('hidden'))));
+      final ir = SessionReplay.captureCurrentFrame(maskingConfig: _custom())!;
+      expect(_find(ir, (n) => n.type == 'paragraph' && n.text == 'hidden')!.masked, isTrue);
+    });
+
+    testWidgets('nr-unmask unmasks with no rule configured', (t) async {
+      await t.pumpWidget(_ltr(const NRMaskKey(nrKey: 'nr-unmask', child: Text('shown'))));
+      final ir = SessionReplay.captureCurrentFrame(
+          maskingConfig: _custom(maskApplicationText: true))!;
+      expect(_find(ir, (n) => n.type == 'paragraph' && n.text == 'shown')!.masked, isFalse);
+    });
+
+    testWidgets('suffix form (checkout.nr-mask) also masks', (t) async {
+      await t.pumpWidget(
+          _ltr(const NRMaskKey(nrKey: 'checkout.nr-mask', child: Text('total'))));
+      final ir = SessionReplay.captureCurrentFrame(maskingConfig: _custom())!;
+      expect(_find(ir, (n) => n.type == 'paragraph' && n.text == 'total')!.masked, isTrue);
+    });
+
+    testWidgets('built-ins do nothing in default mode', (t) async {
+      await t.pumpWidget(_ltr(const NRMaskKey(nrKey: 'nr-unmask', child: Text('still masked'))));
+      final ir = SessionReplay.captureCurrentFrame(maskingConfig: _privacyOn)!;
+      expect(
+          _find(ir, (n) => n.type == 'paragraph' && n.text == 'still masked')!.masked,
+          isTrue);
+    });
+
+    testWidgets('nr-unmask cannot reveal a password field', (t) async {
+      await t.pumpWidget(_app(NRMaskKey(
+          nrKey: 'nr-unmask',
+          child: TextField(
+              controller: TextEditingController(text: 'hunter2'),
+              obscureText: true))));
+      final ir = SessionReplay.captureCurrentFrame(
+          maskingConfig: _custom(maskUserInputText: false))!;
+      expect(_find(ir, (n) => n.type == 'editable')!.masked, isTrue);
+    });
+  });
 }

@@ -365,6 +365,17 @@ class NewrelicMobile {
         'addSessionReplayUnmaskViewClass', {'className': className});
   }
 
+  /// Masks every widget of [type] and its subtree. Matches by Dart type, so
+  /// unlike [addSessionReplayMaskViewClass] it still works in `--obfuscate`
+  /// builds. Dart-only; nothing to forward to native.
+  void addSessionReplayMaskViewType(Type type) =>
+      SessionReplayLocalConfig.instance.addMaskType(type);
+
+  /// Unmasks every widget of [type] and its subtree (see
+  /// [addSessionReplayMaskViewType]).
+  void addSessionReplayUnmaskViewType(Type type) =>
+      SessionReplayLocalConfig.instance.addUnmaskType(type);
+
   Future<void> addSessionReplayMaskViewKey(String key) async {
     SessionReplayLocalConfig.instance.addMaskKey(key);
     await _forwardSessionReplayMasking(

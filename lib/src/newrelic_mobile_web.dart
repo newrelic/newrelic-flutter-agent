@@ -62,6 +62,8 @@ class NewrelicMobile {
   Future<void> addSessionReplayUnmaskViewClass(String className) async {}
   Future<void> addSessionReplayMaskViewKey(String key) async {}
   Future<void> addSessionReplayUnmaskViewKey(String key) async {}
+  void addSessionReplayMaskViewType(Type type) {}
+  void addSessionReplayUnmaskViewType(Type type) {}
 
   Future<void> startAgent(Config config) async {
     this.config = config;
