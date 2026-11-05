@@ -284,9 +284,9 @@ The PoC isn't reviewed by either agent team and isn't evidence of production rea
 #### Rollout
 
 1. Agent teams review and land the native APIs (ingest, config getter, suppression, session-reset callback, plus native error buffering if Option 2); agents release.
-2. Plugin lands behind a flag, **off by default**, with a minimum-agent-version pin.
+2. Plugin release pins the minimum agent versions. No plugin flag: session replay only runs when it's turned on in NR1.
 3. Internal dogfood (see *Customer Zero*).
-4. Default-on only after: real-device performance budget met, masking verified on both platforms, error mode tested end-to-end on both platforms, SLCRev sign-off, and hybrid/add-to-app either supported or explicitly excluded.
+4. Open to customers only after: real-device performance budget met, masking verified on both platforms, error mode tested end-to-end on both platforms, SLCRev sign-off, and hybrid/add-to-app either supported or explicitly excluded.
 
 Testing: Dart unit tests (capture, diff, masking, error buffer), the fuzzer, headless
 rrweb replay, and manual E2E per platform against staging.

@@ -142,8 +142,8 @@ design only · 3.6 native graft — iOS draft #912, Android not started · 3.7 g
 Image rasterization, icon rasterization, CustomPaint, true scroll events, NR1 player conformance.
 
 ### Phase 5 — Release
-Agent releases, plugin release behind a flag with version pins, example-app cleanup, NR1 "framework
-not supported" gate (AppExp), docs, dogfood/preview then default-on.
+Agent releases, plugin release with version pins (no plugin flag; NR1 turns it on), example-app
+cleanup, NR1 "framework not supported" gate (AppExp), docs, dogfood/preview then open to customers.
 
 ---
 
