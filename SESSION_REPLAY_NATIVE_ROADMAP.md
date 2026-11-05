@@ -262,6 +262,5 @@ Flutter can snapshot on demand, so it can meet any alignment rule.
 2. Wait for the WebView DACI, then pick player-side stitching or the native graft.
 3. Report the agent issues in §7.
 4. Before real PRs: reverse the local scaffolding (`SESSION_REPLAY_NATIVE_TEST_SETUP.md`), drop the
-   DO NOT MERGE commits, fix the invalid attribute name `"Flutter Agent Version"` (spaces →
-   `nr.invalidAttributeCount:1`), and harden the shared test harness (14 `"agent should start"`
-   tests red since `650aeb7`).
+   DO NOT MERGE commits, and harden the shared test harness (14 `"agent should start"` tests red
+   since `650aeb7`).
