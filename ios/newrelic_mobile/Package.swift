@@ -15,12 +15,14 @@ let package = Package(
         .library(name: "newrelic-mobile", targets: ["newrelic_mobile"])
     ],
     dependencies: [
+        .package(name: "FlutterFramework", path: "../FlutterFramework"),
         .package(url: "https://github.com/newrelic/newrelic-ios-agent-spm", exact: "7.7.11")
     ],
     targets: [
         .target(
             name: "newrelic_mobile",
             dependencies: [
+                .product(name: "FlutterFramework", package: "FlutterFramework"),
                 .product(name: "NewRelic", package: "newrelic-ios-agent-spm")
             ]
         )
