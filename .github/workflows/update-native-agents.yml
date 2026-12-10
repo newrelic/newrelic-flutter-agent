@@ -38,10 +38,16 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Flutter
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        with:
-          flutter-version: '3.x'
-          channel: 'stable'
+        shell: bash
+        run: |
+          BASE_URL=https://storage.googleapis.com/flutter_infra_release/releases
+          RELEASE=$(curl --fail --silent --show-error --location --retry 3 "$BASE_URL/releases_linux.json" |
+            jq -ce '[.releases[] | select(.channel == "stable" and (.version | startswith("3.")))] | max_by(.release_date) | select(. != null)')
+          ARCHIVE=$(jq -r '.archive' <<< "$RELEASE")
+          curl --fail --silent --show-error --location --retry 3 "$BASE_URL/$ARCHIVE" -o "$RUNNER_TEMP/flutter-sdk.tar.xz"
+          echo "$(jq -r '.sha256' <<< "$RELEASE")  $RUNNER_TEMP/flutter-sdk.tar.xz" | sha256sum --check
+          tar -xJf "$RUNNER_TEMP/flutter-sdk.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
 
       - name: Fetch latest Android agent version
         id: android_version
