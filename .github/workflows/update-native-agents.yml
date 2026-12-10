@@ -38,6 +38,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Flutter
+        shell: bash
         run: |
           BASE_URL=https://storage.googleapis.com/flutter_infra_release/flutter
           RELEASE=$(curl --fail --silent --show-error --location --retry 3 "$BASE_URL/releases/releases_linux.json" |
