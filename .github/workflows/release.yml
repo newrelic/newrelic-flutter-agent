@@ -38,11 +38,23 @@ jobs:
       - name: Setup Dart
         uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
 
+      # Not using subosito/flutter-action: it is a composite action that nests an
+      # unpinned `actions/cache@v5`, which the repo's SHA-pinning policy rejects
+      # ("all actions must be pinned to a full-length commit SHA"). Install the
+      # latest stable 3.x SDK directly instead.
       - name: Setup Flutter
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        with:
-          flutter-version: '3.x'
-          channel: 'stable'
+        run: |
+          FLUTTER_VERSION=$(curl -fsSL https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json \
+            | jq -r '[.releases[] | select(.channel == "stable") | select(.version | startswith("3."))][0].version')
+          if [ -z "$FLUTTER_VERSION" ] || [ "$FLUTTER_VERSION" = "null" ]; then
+            echo "::error::Could not resolve latest stable Flutter 3.x version"
+            exit 1
+          fi
+          echo "Installing Flutter $FLUTTER_VERSION"
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/flutter/bin/cache/dart-sdk/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
 
       - name: Install dependencies
         run: flutter pub get
