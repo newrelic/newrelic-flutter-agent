@@ -3,7 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+// Flutter 3.47+ deprecates these barrels in favor of package:cupertino_ui and
+// package:material_ui, but those require Flutter >=3.47 and this plugin
+// supports older versions. Keep the SDK imports until the minimum Flutter
+// constraint is raised.
+// ignore: deprecated_member_use
 import 'package:flutter/cupertino.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:newrelic_mobile/newrelic_mobile.dart';
