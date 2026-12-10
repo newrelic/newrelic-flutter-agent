@@ -1,3 +1,10 @@
+### 1.3.6
+
+## Enhancements
+
+- Updated the native Android agent to version 7.8.6.
+- Updated the native iOS agent to version 7.7.11.
+
 ### 1.3.5
 
 ## Enhancements
