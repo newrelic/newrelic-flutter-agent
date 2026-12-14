@@ -1,0 +1,141 @@
+/*
+ * Copyright (c) 2026-present New Relic Corporation. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:newrelic_mobile/src/session_replay/capture/capture_frame.dart';
+import 'package:newrelic_mobile/src/session_replay/capture/extractors.dart';
+import 'package:newrelic_mobile/src/session_replay/capture/render_tree_walker.dart';
+
+import 'capture_test_utils.dart';
+
+Widget ltr(Widget child) => Directionality(textDirection: TextDirection.ltr, child: child);
+
+CaptureNode only(CaptureFrame frame, CaptureKind kind) =>
+    flatten(frame.root).singleWhere((node) => node.kind == kind);
+
+void main() {
+  testWidgets('Text gives a text node with its style', (tester) async {
+    await tester.pumpWidget(ltr(const Text(
+      'Hello',
+      textAlign: TextAlign.center,
+      style: TextStyle(
+        color: Color(0xFF112233),
+        fontSize: 20,
+        fontWeight: FontWeight.w700,
+        fontStyle: FontStyle.italic,
+        fontFamily: 'Roboto',
+        decoration: TextDecoration.underline,
+      ),
+    )));
+
+    final node = nodeFor(RenderTreeWalker().capture()!, find.text('Hello'));
+
+    expect(node.kind, CaptureKind.text);
+    expect(node.text!.text, 'Hello');
+    expect(node.text!.style.color, 0xFF112233);
+    expect(node.text!.style.fontSize, 20);
+    expect(node.text!.style.fontWeight, 700);
+    expect(node.text!.style.italic, isTrue);
+    expect(node.text!.style.fontFamily, 'Roboto');
+    expect(node.text!.style.underline, isTrue);
+    expect(node.text!.style.lineThrough, isFalse);
+    expect(node.text!.textAlign, TextAlign.center);
+  });
+
+  testWidgets('text scaling scales the font size', (tester) async {
+    await tester.pumpWidget(ltr(const MediaQuery(
+      data: MediaQueryData(textScaler: TextScaler.linear(2)),
+      child: Text('big', style: TextStyle(fontSize: 10)),
+    )));
+
+    final node = nodeFor(RenderTreeWalker().capture()!, find.text('big'));
+
+    expect(node.text!.style.fontSize, 20);
+  });
+
+  testWidgets('a RichText with an unstyled root takes its first styled child', (tester) async {
+    await tester.pumpWidget(ltr(RichText(
+      text: const TextSpan(children: [
+        TextSpan(text: 'a', style: TextStyle(color: Color(0xFF00FF00))),
+        TextSpan(text: 'b', style: TextStyle(color: Color(0xFF0000FF))),
+      ]),
+    )));
+
+    final node = only(RenderTreeWalker().capture()!, CaptureKind.text);
+
+    expect(node.text!.text, 'ab');
+    expect(node.text!.style.color, 0xFF00FF00);
+  });
+
+  testWidgets('a WidgetSpan leaves no placeholder', (tester) async {
+    const inline = Key('inline');
+    await tester.pumpWidget(ltr(const Text.rich(TextSpan(children: [
+      TextSpan(text: 'a'),
+      WidgetSpan(child: SizedBox(key: inline, width: 5, height: 5)),
+      TextSpan(text: 'b'),
+    ]))));
+
+    final frame = RenderTreeWalker().capture()!;
+
+    expect(only(frame, CaptureKind.text).text!.text, 'ab');
+    expect(nodeFor(frame, find.byKey(inline)).rect.size, const Size(5, 5));
+  });
+
+  testWidgets('a TextField gives an editable node', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Material(child: TextField(controller: TextEditingController(text: 'typed'))),
+    ));
+
+    final node = only(RenderTreeWalker().capture()!, CaptureKind.editable);
+
+    expect(node.editable!.text, 'typed');
+    expect(node.editable!.obscureText, isFalse);
+  });
+
+  testWidgets('a password field holds what it draws, never the password', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Material(child: TextField(obscureText: true, controller: TextEditingController(text: 'secret'))),
+    ));
+
+    final node = only(RenderTreeWalker().capture()!, CaptureKind.editable);
+
+    expect(node.editable!.obscureText, isTrue);
+    expect(node.editable!.text, '••••••');
+  });
+
+  testWidgets('an Icon gives an icon node', (tester) async {
+    await tester.pumpWidget(ltr(const Icon(Icons.add, size: 30, color: Color(0xFFFF0000))));
+
+    final node = nodeFor(RenderTreeWalker().capture()!, find.byType(RichText));
+
+    expect(node.kind, CaptureKind.icon);
+    expect(node.icon!.codePoint, Icons.add.codePoint);
+    expect(node.icon!.fontFamily, 'MaterialIcons');
+    expect(node.icon!.size, 30);
+    expect(node.icon!.color, 0xFFFF0000);
+    expect(node.text, isNull);
+  });
+
+  testWidgets('an extractor that throws gives a plain box', (tester) async {
+    const failing = Key('failing');
+    await tester.pumpWidget(ltr(const Column(children: [
+      SizedBox(key: failing, width: 30, height: 20),
+      Text('still here'),
+    ])));
+    final failingBox = tester.renderObject(find.byKey(failing));
+
+    final frame = RenderTreeWalker(extractor: (element, box, rect, icon) {
+      if (identical(box, failingBox)) throw StateError('extractor failed');
+      return extractNode(element, box, rect, icon);
+    }).capture()!;
+    final node = nodeFor(frame, find.byKey(failing));
+
+    expect(node.kind, CaptureKind.box);
+    expect(identical(node.style, CaptureStyle.none), isTrue);
+    expect(node.rect.size, const Size(30, 20));
+    expect(nodeFor(frame, find.text('still here')).kind, CaptureKind.text);
+  });
+}
