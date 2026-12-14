@@ -58,7 +58,105 @@ CaptureNode extractNode(Element element, RenderBox box, Rect rect, Icon? icon) {
       ),
     );
   }
-  return plainBoxNode(element, box, rect, icon);
+  if (box is RenderImage) {
+    final image = box.image;
+    final color = box.color;
+    return CaptureNode(
+      kind: CaptureKind.image,
+      rect: rect,
+      renderObject: box,
+      element: element,
+      image: CaptureImage(
+        image: image,
+        pixelWidth: image?.width,
+        pixelHeight: image?.height,
+        fit: box.fit,
+        color: color == null ? null : argb(color),
+        colorBlendMode: box.colorBlendMode,
+      ),
+    );
+  }
+  if (box is RenderPhysicalModel) {
+    return CaptureNode(
+      kind: CaptureKind.shape,
+      rect: rect,
+      renderObject: box,
+      element: element,
+      style: CaptureStyle(
+        color: argb(box.color),
+        shadowColor: argb(box.shadowColor),
+        elevation: box.elevation,
+        isCircle: box.shape == BoxShape.circle,
+        cornerRadius: box.shape == BoxShape.rectangle ? box.borderRadius?.topLeft.x : null,
+        clips: box.clipBehavior != Clip.none,
+      ),
+    );
+  }
+  if (box is RenderPhysicalShape) {
+    final clipper = box.clipper;
+    final shape = clipper is ShapeBorderClipper ? clipper.shape : null;
+    return CaptureNode(
+      kind: CaptureKind.shape,
+      rect: rect,
+      renderObject: box,
+      element: element,
+      style: CaptureStyle(
+        color: argb(box.color),
+        shadowColor: argb(box.shadowColor),
+        elevation: box.elevation,
+        isCircle: shape is CircleBorder,
+        cornerRadius: _shapeCornerRadius(shape, box.size, clipper is ShapeBorderClipper ? clipper.textDirection : null),
+        clips: box.clipBehavior != Clip.none,
+      ),
+    );
+  }
+  final style = _boxStyle(element, box);
+  if (style == null) return plainBoxNode(element, box, rect, icon);
+  return CaptureNode(kind: CaptureKind.box, rect: rect, renderObject: box, element: element, style: style);
+}
+
+/// The look of a box that isn't text, an image or a shape, or null for a box that draws
+/// nothing of its own.
+CaptureStyle? _boxStyle(Element element, RenderBox box) {
+  final widget = element.widget;
+  if (widget is ColoredBox) return CaptureStyle(color: argb(widget.color));
+  if (box is RenderDecoratedBox) {
+    final decoration = box.decoration;
+    if (decoration is! BoxDecoration) return null;
+    final border = decoration.border;
+    final uniformBorder = border is Border && border.isUniform ? border.top : null;
+    final gradientColors = decoration.gradient?.colors;
+    final color = decoration.color ?? (gradientColors == null || gradientColors.isEmpty ? null : gradientColors.first);
+    return CaptureStyle(
+      color: color == null ? null : argb(color),
+      borderColor: uniformBorder == null || uniformBorder.style == BorderStyle.none ? null : argb(uniformBorder.color),
+      borderWidth: uniformBorder == null || uniformBorder.style == BorderStyle.none ? null : uniformBorder.width,
+      cornerRadius: decoration.borderRadius?.resolve(TextDirection.ltr).topLeft.x,
+      isCircle: decoration.shape == BoxShape.circle,
+    );
+  }
+  if (box is RenderClipRRect) {
+    return CaptureStyle(
+      clips: box.clipBehavior != Clip.none,
+      cornerRadius: box.borderRadius.resolve(TextDirection.ltr).topLeft.x,
+    );
+  }
+  if (box is RenderClipOval) return CaptureStyle(clips: box.clipBehavior != Clip.none, isCircle: true);
+  if (box is RenderClipRect) return CaptureStyle(clips: box.clipBehavior != Clip.none);
+  if (box is RenderClipPath) return CaptureStyle(clips: box.clipBehavior != Clip.none);
+  if (box is RenderViewportBase) return CaptureStyle(clips: box.clipBehavior != Clip.none);
+  if (box is RenderOpacity) return CaptureStyle(opacity: box.opacity);
+  if (box is RenderAnimatedOpacity) return CaptureStyle(opacity: box.opacity.value);
+  return null;
+}
+
+/// The corner radius a [shape] gives a box of [size], for the shapes that have one.
+double? _shapeCornerRadius(ShapeBorder? shape, Size size, TextDirection? textDirection) {
+  if (shape is RoundedRectangleBorder) {
+    return shape.borderRadius.resolve(textDirection ?? TextDirection.ltr).topLeft.x;
+  }
+  if (shape is StadiumBorder) return size.shortestSide / 2;
+  return null;
 }
 
 String _plainText(InlineSpan span) => span.toPlainText(includeSemanticsLabels: false, includePlaceholders: false);
