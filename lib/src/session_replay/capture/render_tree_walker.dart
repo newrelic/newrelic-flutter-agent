@@ -19,8 +19,8 @@ typedef NodeExtractor = CaptureNode Function(Element element, RenderBox box, Rec
 CaptureNode plainBoxNode(Element element, RenderBox box, Rect rect, Icon? icon) =>
     CaptureNode(kind: CaptureKind.box, rect: rect, renderObject: box, element: element);
 
-/// Walks the Element tree into a [CaptureFrame]: one node per attached, laid-out [RenderBox]
-/// of the first view, nested as the render tree paints them.
+/// Walks the onstage Element tree into a [CaptureFrame]: one node per attached, laid-out
+/// [RenderBox] of the first view, nested as the render tree paints them.
 class RenderTreeWalker {
   RenderTreeWalker({NodeExtractor? extractor, int Function()? clock})
       : _extractor = extractor ?? plainBoxNode,
@@ -91,7 +91,9 @@ class _Walk {
       }
     }
 
-    element.visitChildren(visit);
+    // Skips what isn't onstage: offstage routes, Offstage, hidden IndexedStack children and
+    // list items outside the viewport. The framework's own definition, free of class names.
+    element.debugVisitOnstageChildren(visit);
 
     if (node != null && node.rect.isEmpty && node.children.isEmpty) {
       parent!.children.remove(node);
