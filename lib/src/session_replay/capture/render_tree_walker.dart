@@ -58,6 +58,7 @@ class _Walk {
 
   void visit(Element element, Icon? icon) {
     final widget = element.widget;
+    if (_hidesKeepingSize(widget)) return;
     final nearestIcon = widget is Icon ? widget : icon;
     CaptureNode? node;
     CaptureNode? parent;
@@ -78,6 +79,9 @@ class _Walk {
         parent = _nearestEmittedAncestor(renderObject);
         if (parent != null) {
           final rect = MatrixUtils.transformRect(renderObject.getTransformTo(null), Offset.zero & renderObject.size);
+          // A zero paint transform (an inline widget cut off by an ellipsis, an empty FittedBox)
+          // means the box isn't painted, and nothing under it is either.
+          if (!rect.isFinite) return;
           node = _extract(element, renderObject, rect, nearestIcon);
           parent.children.add(node);
           _emitted[renderObject] = node;
@@ -94,6 +98,12 @@ class _Walk {
       _emitted.remove(node.renderObject);
     }
   }
+
+  /// `Visibility(visible: false, maintainSize: true)` keeps its child laid out but doesn't paint
+  /// it. Without `maintainSize` it shows its replacement or goes offstage, which the walk handles.
+  static bool _hidesKeepingSize(Widget widget) =>
+      (widget is Visibility && !widget.visible && widget.maintainSize) ||
+      (widget is SliverVisibility && !widget.visible && widget.maintainSize);
 
   /// A node that fails to extract stays, as a plain box: the rest of the frame is still good.
   CaptureNode _extract(Element element, RenderBox box, Rect rect, Icon? icon) {

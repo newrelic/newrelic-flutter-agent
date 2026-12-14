@@ -94,6 +94,44 @@ void main() {
     expect(captured(frame, _b), isTrue);
   });
 
+  testWidgets('content Visibility hides but keeps the size of is skipped', (tester) async {
+    const sliverContent = Key('sliver content');
+    await tester.pumpWidget(Directionality(
+      textDirection: TextDirection.ltr,
+      child: Column(children: [
+        const Visibility(
+          visible: false,
+          maintainSize: true,
+          maintainAnimation: true,
+          maintainState: true,
+          child: SizedBox(key: _a, width: 10, height: 10),
+        ),
+        const Visibility(
+          visible: false,
+          replacement: SizedBox(key: _b, width: 10, height: 10),
+          child: SizedBox(width: 10, height: 10),
+        ),
+        Expanded(
+          child: CustomScrollView(slivers: [
+            const SliverVisibility(
+              visible: false,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              sliver: SliverToBoxAdapter(child: SizedBox(key: sliverContent, height: 50)),
+            ),
+          ]),
+        ),
+      ]),
+    ));
+
+    final frame = RenderTreeWalker().capture()!;
+
+    expect(captured(frame, _a), isFalse);
+    expect(captured(frame, _b), isTrue, reason: 'a replacement is what Visibility shows');
+    expect(captured(frame, sliverContent), isFalse);
+  });
+
   Widget list() => Directionality(
         textDirection: TextDirection.ltr,
         child: ListView.builder(

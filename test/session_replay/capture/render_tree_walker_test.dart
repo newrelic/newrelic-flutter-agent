@@ -119,6 +119,30 @@ void main() {
     expect(flatten(frame.root).where((node) => identical(node.renderObject, childBox)), isEmpty);
   });
 
+  testWidgets('a box that is not painted is skipped', (tester) async {
+    const cutOff = Key('cut off');
+    await tester.pumpWidget(topLeft(const SizedBox(
+      width: 60,
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        // the ellipsis cuts the inline box off, so its paint transform is zero
+        Text.rich(
+          TextSpan(children: [
+            TextSpan(text: 'a line too long to fit'),
+            WidgetSpan(child: SizedBox(key: cutOff, width: 10, height: 10)),
+          ]),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ]),
+    )));
+    final cutOffBox = tester.renderObject(find.byKey(cutOff));
+
+    final nodes = flatten(RenderTreeWalker().capture()!.root);
+
+    expect(nodes.every((node) => node.rect.isFinite), isTrue);
+    expect(nodes.any((node) => identical(node.renderObject, cutOffBox)), isFalse);
+  });
+
   testWidgets('a walk that throws returns no frame', (tester) async {
     await tester.pumpWidget(topLeft(const _ThrowingTransform()));
 

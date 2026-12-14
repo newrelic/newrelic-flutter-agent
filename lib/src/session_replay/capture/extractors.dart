@@ -44,14 +44,16 @@ CaptureNode extractNode(Element element, RenderBox box, Rect rect, Icon? icon) {
   }
   if (box is RenderEditable) {
     final text = box.text;
+    final drawn = text == null ? '' : _plainText(text);
     return CaptureNode(
       kind: CaptureKind.editable,
       rect: rect,
       renderObject: box,
       element: element,
-      // What the field draws: a password field holds its obscuring characters, never the password.
       editable: CaptureEditable(
-        text: text == null ? '' : _plainText(text),
+        // A password field briefly draws the character just typed in the clear, so it only
+        // ever gets mask characters, one per character drawn.
+        text: box.obscureText ? _passwordMask * drawn.length : drawn,
         obscureText: box.obscureText,
         style: _textStyle(text == null ? null : _firstStyle(text), box.textScaler),
         textAlign: box.textAlign,
@@ -145,6 +147,8 @@ CaptureStyle? _boxStyle(Element element, RenderBox box) {
   if (box is RenderClipRect) return CaptureStyle(clips: box.clipBehavior != Clip.none);
   if (box is RenderClipPath) return CaptureStyle(clips: box.clipBehavior != Clip.none);
   if (box is RenderViewportBase) return CaptureStyle(clips: box.clipBehavior != Clip.none);
+  // Other viewports, such as SingleChildScrollView's, are private types that clip by default.
+  if (box is RenderAbstractViewport) return const CaptureStyle(clips: true);
   if (box is RenderOpacity) return CaptureStyle(opacity: box.opacity);
   if (box is RenderAnimatedOpacity) return CaptureStyle(opacity: box.opacity.value);
   return null;
@@ -188,3 +192,6 @@ CaptureTextStyle _textStyle(TextStyle? style, TextScaler textScaler) {
 
 /// The size Flutter draws text at when no style sets one.
 const double _defaultFontSize = 14;
+
+/// Flutter's default obscuring character.
+const String _passwordMask = '•';

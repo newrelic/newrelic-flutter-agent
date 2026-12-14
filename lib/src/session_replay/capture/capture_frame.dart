@@ -71,8 +71,8 @@ class CaptureText {
   final TextAlign textAlign;
 }
 
-/// A text field's content. [text] is the raw text, also for a password field: masking
-/// decides what leaves the device.
+/// A text field's content. [text] is what the field draws; for a password field it's only
+/// mask characters, one per character drawn.
 @immutable
 class CaptureEditable {
   const CaptureEditable({

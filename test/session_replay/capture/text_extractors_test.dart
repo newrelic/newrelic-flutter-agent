@@ -106,6 +106,23 @@ void main() {
     expect(node.editable!.text, '••••••');
   });
 
+  testWidgets('a password field never holds a typed character', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Material(child: TextField(obscureText: true))));
+    await tester.showKeyboard(find.byType(TextField));
+    // typed one character at a time, so the field briefly shows the latest one in the clear
+    for (var length = 1; length <= 6; length++) {
+      tester.testTextInput.updateEditingValue(TextEditingValue(
+        text: 'secret'.substring(0, length),
+        selection: TextSelection.collapsed(offset: length),
+      ));
+      await tester.pump();
+    }
+
+    final node = only(RenderTreeWalker().capture()!, CaptureKind.editable);
+
+    expect(node.editable!.text, '••••••');
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('an Icon gives an icon node', (tester) async {
     await tester.pumpWidget(ltr(const Icon(Icons.add, size: 30, color: Color(0xFFFF0000))));
 

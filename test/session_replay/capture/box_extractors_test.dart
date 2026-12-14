@@ -177,6 +177,20 @@ void main() {
     expect(nodeFor(frame, find.byType(Viewport)).style.clips, isTrue);
   });
 
+  testWidgets('a SingleChildScrollView clips', (tester) async {
+    await tester.pumpWidget(topLeft(SizedBox(
+      width: 100,
+      height: 100,
+      child: SingleChildScrollView(child: Column(children: [for (var i = 0; i < 10; i++) _box])),
+    )));
+
+    final viewports =
+        flatten(RenderTreeWalker().capture()!.root).where((node) => node.renderObject is RenderAbstractViewport);
+
+    expect(viewports, hasLength(1));
+    expect(viewports.single.style.clips, isTrue);
+  });
+
   testWidgets('opacity is kept, even at zero', (tester) async {
     const half = Key('half');
     const hidden = Key('hidden');
