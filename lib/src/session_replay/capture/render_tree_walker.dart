@@ -4,12 +4,12 @@
  */
 
 import 'dart:collection';
-import 'dart:developer' as developer;
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import 'capture_frame.dart';
+import 'capture_log.dart';
 import 'extractors.dart';
 
 /// Builds the node for [box], whose global rect is [rect]. [icon] is the nearest [Icon]
@@ -39,21 +39,12 @@ class RenderTreeWalker {
       if (frameRoot == null || viewSize == null) return null;
       return CaptureFrame(timestampMs: _clock(), viewportSize: viewSize, root: frameRoot);
     } catch (error, stackTrace) {
-      _logOnce('Session replay capture failed', error, stackTrace);
+      logCaptureErrorOnce('Session replay capture failed', error, stackTrace);
       return null;
     }
   }
 
   static int _now() => DateTime.now().millisecondsSinceEpoch;
-}
-
-final Set<Type> _loggedErrors = <Type>{};
-
-/// Logs once per error type: a broken walk or extractor would otherwise log every tick.
-void _logOnce(String message, Object error, StackTrace stackTrace) {
-  if (_loggedErrors.add(error.runtimeType)) {
-    developer.log(message, name: 'newrelic.sessionReplay', error: error, stackTrace: stackTrace);
-  }
 }
 
 class _Walk {
@@ -109,7 +100,7 @@ class _Walk {
     try {
       return _extractor(element, box, rect, icon);
     } catch (error, stackTrace) {
-      _logOnce('Session replay could not read a node', error, stackTrace);
+      logCaptureErrorOnce('Session replay could not read a node', error, stackTrace);
       return plainBoxNode(element, box, rect, icon);
     }
   }
