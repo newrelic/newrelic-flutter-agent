@@ -28,6 +28,20 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- TEST-ONLY (2026-09-29, hybrid-app Option C PoC — revert before merge):
+             a plain native screen (no Flutter) launched over MainActivity. -->
+        <activity
+            android:name=".NativeScreenActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity
+            android:name=".PartialNativeScreenActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.Dialog" />
+        <activity
+            android:name=".EmbeddedFlutterActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

@@ -17,8 +17,19 @@
 
 allprojects {
     repositories {
+        mavenLocal()
         google()
         mavenCentral()
+    }
+    // TEST-ONLY (reverse before merge): consume the locally-built New Relic Android
+    // agent 7.8.3-flutter-sr (built from the feature/session-replay-flutter-ingest-v2
+    // worktree, newrelic-android-agent-sr-v2) from mavenLocal, which carries the Flutter session-replay APIs
+    // (recordSessionReplayEvents / getSessionReplayConfiguration /
+    // setSessionReplayExternalCaptureSource). Overrides the NR gradle plugin's 7.7.5 pin.
+    configurations.all {
+        resolutionStrategy {
+            force 'com.newrelic.agent.android:android-agent:7.8.3-flutter-sr'
+        }
     }
 }
 
