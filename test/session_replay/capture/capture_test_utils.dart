@@ -5,7 +5,9 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:newrelic_mobile/src/session_replay/capture/capture_frame.dart';
+import 'package:newrelic_mobile/src/session_replay/capture/render_tree_walker.dart';
 import 'package:newrelic_mobile/src/session_replay/masking/masking_config.dart';
+import 'package:newrelic_mobile/src/session_replay/masking/masking_engine.dart';
 
 /// Every node under [root], [root] first, in paint order (pre-order).
 List<CaptureNode> flatten(CaptureNode root) {
@@ -33,3 +35,7 @@ const MaskingConfig allShown = MaskingConfig(
   maskAllImages: false,
   maskAllUserTouches: false,
 );
+
+/// A walker whose masking shows everything but password fields.
+RenderTreeWalker unmaskedWalker({NodeExtractor? extractor}) =>
+    RenderTreeWalker(extractor: extractor, masking: MaskingEngine(config: allShown));

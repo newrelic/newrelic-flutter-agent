@@ -8,7 +8,6 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:newrelic_mobile/src/session_replay/capture/capture_frame.dart';
-import 'package:newrelic_mobile/src/session_replay/capture/render_tree_walker.dart';
 import 'package:newrelic_mobile/src/session_replay/masking/mask_signals.dart';
 import 'package:newrelic_mobile/src/session_replay/masking/masking_config.dart';
 import 'package:newrelic_mobile/src/session_replay/masking/masking_engine.dart';
@@ -25,9 +24,9 @@ const ValueKey<String> swatch = ValueKey<String>('swatch');
 MaskSignals overrides(MaskOverrides overrides, {bool unmask = false}) => MaskSignals(unmask: unmask, overrides: overrides);
 
 CaptureNode only(CaptureKind kind) =>
-    flatten(RenderTreeWalker().capture()!.root).singleWhere((node) => node.kind == kind);
+    flatten(unmaskedWalker().capture()!.root).singleWhere((node) => node.kind == kind);
 
-CaptureNode textNode(String text) => nodeFor(RenderTreeWalker().capture()!, find.text(text));
+CaptureNode textNode(String text) => nodeFor(unmaskedWalker().capture()!, find.text(text));
 
 Future<ui.Image> testImage(WidgetTester tester) async {
   final image = (await tester.runAsync(() => createTestImage(width: 4, height: 2)))!;
@@ -70,7 +69,7 @@ void main() {
     expect(decideNode(engine, only(CaptureKind.editable)).masked, isTrue);
     expect(decideNode(engine, only(CaptureKind.image)).masked, isTrue);
     expect(decideNode(engine, only(CaptureKind.icon)).masked, isTrue);
-    expect(decideNode(engine, nodeFor(RenderTreeWalker().capture()!, find.byKey(swatch))).masked, isFalse);
+    expect(decideNode(engine, nodeFor(unmaskedWalker().capture()!, find.byKey(swatch))).masked, isFalse);
   });
 
   testWidgets('default mode ignores a per-widget false', (tester) async {
@@ -155,7 +154,7 @@ void main() {
       PhysicalModel(color: Color(0xFF0000FF), child: SizedBox(width: 10, height: 10)),
     ]))));
     final engine = engineWith(MaskingConfig.privacyOn);
-    final box = nodeFor(RenderTreeWalker().capture()!, find.byKey(swatch));
+    final box = nodeFor(unmaskedWalker().capture()!, find.byKey(swatch));
     final shape = only(CaptureKind.shape);
 
     expect(box.kind, CaptureKind.box);

@@ -14,10 +14,27 @@ import 'package:integration_test/integration_test.dart';
 import 'package:newrelic_mobile/src/session_replay/capture/capture_frame.dart';
 // ignore: implementation_imports
 import 'package:newrelic_mobile/src/session_replay/capture/render_tree_walker.dart';
+// ignore: implementation_imports
+import 'package:newrelic_mobile/src/session_replay/masking/masking_config.dart';
+// ignore: implementation_imports
+import 'package:newrelic_mobile/src/session_replay/masking/masking_engine.dart';
 
 const bool expectObfuscated = bool.fromEnvironment('NR_EXPECT_OBFUSCATED');
 
 List<CaptureNode> flatten(CaptureNode root) => [root, for (final child in root.children) ...flatten(child)];
+
+MaskingConfig textFlags({required bool applicationText, required bool userInputText}) => MaskingConfig(
+      mode: MaskingMode.custom,
+      maskApplicationText: applicationText,
+      maskUserInputText: userInputText,
+      maskAllImages: false,
+      maskAllUserTouches: false,
+    );
+
+CaptureNode textNode(CaptureFrame frame, String text) {
+  final renderObject = find.text(text).evaluate().single.renderObject;
+  return flatten(frame.root).singleWhere((node) => identical(node.renderObject, renderObject));
+}
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -34,9 +51,27 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    final texts = flatten(RenderTreeWalker().capture()!.root).map((node) => node.text?.text).whereType<String>();
+    final walker = RenderTreeWalker(
+      masking: MaskingEngine(config: textFlags(applicationText: false, userInputText: false)),
+    );
+    final texts = flatten(walker.capture()!.root).map((node) => node.text?.text).whereType<String>();
 
     expect(texts, contains('Route B text'));
     expect(texts, isNot(contains('Route A text')));
+  });
+
+  testWidgets('masking finds input controls and masks by default', (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: Material(child: Column(children: [Text('label'), TextField(decoration: InputDecoration(hintText: 'hint'))])),
+    ));
+
+    final byDefault = RenderTreeWalker().capture()!;
+    final userInputOnly = RenderTreeWalker(
+      masking: MaskingEngine(config: textFlags(applicationText: false, userInputText: true)),
+    ).capture()!;
+
+    expect(textNode(byDefault, 'label').text!.text, '*****');
+    expect(textNode(userInputOnly, 'hint').masked, isTrue);
+    expect(textNode(userInputOnly, 'label').masked, isFalse);
   });
 }

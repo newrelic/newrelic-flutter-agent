@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:newrelic_mobile/src/session_replay/capture/capture_frame.dart';
-import 'package:newrelic_mobile/src/session_replay/capture/render_tree_walker.dart';
 
 import 'capture_test_utils.dart';
 
@@ -18,7 +17,7 @@ const _box = SizedBox(width: 20, height: 20);
 
 Future<CaptureNode> capture(WidgetTester tester, Widget widget, Finder finder) async {
   await tester.pumpWidget(topLeft(widget));
-  return nodeFor(RenderTreeWalker().capture()!, finder);
+  return nodeFor(unmaskedWalker().capture()!, finder);
 }
 
 void main() {
@@ -91,7 +90,7 @@ void main() {
       ),
     ));
 
-    final node = flatten(RenderTreeWalker().capture()!.root).singleWhere((node) => node.kind == CaptureKind.shape);
+    final node = flatten(unmaskedWalker().capture()!.root).singleWhere((node) => node.kind == CaptureKind.shape);
 
     expect(node.renderObject, isA<RenderPhysicalShape>());
     expect(node.style.color, 0xFFEEEEEE);
@@ -167,7 +166,7 @@ void main() {
       ]),
     )));
 
-    final frame = RenderTreeWalker().capture()!;
+    final frame = unmaskedWalker().capture()!;
 
     expect(nodeFor(frame, find.byKey(rrect)).style.clips, isTrue);
     expect(nodeFor(frame, find.byKey(rrect)).style.cornerRadius, 5);
@@ -185,7 +184,7 @@ void main() {
     )));
 
     final viewports =
-        flatten(RenderTreeWalker().capture()!.root).where((node) => node.renderObject is RenderAbstractViewport);
+        flatten(unmaskedWalker().capture()!.root).where((node) => node.renderObject is RenderAbstractViewport);
 
     expect(viewports, hasLength(1));
     expect(viewports.single.style.clips, isTrue);
@@ -199,7 +198,7 @@ void main() {
       FadeTransition(key: hidden, opacity: AlwaysStoppedAnimation<double>(0), child: _box),
     ])));
 
-    final frame = RenderTreeWalker().capture()!;
+    final frame = unmaskedWalker().capture()!;
 
     expect(nodeFor(frame, find.byKey(half)).style.opacity, 0.5);
     expect(nodeFor(frame, find.byKey(hidden)).style.opacity, 0);

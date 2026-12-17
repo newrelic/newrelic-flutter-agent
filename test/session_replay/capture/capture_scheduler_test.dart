@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:newrelic_mobile/src/session_replay/capture/capture_frame.dart';
 import 'package:newrelic_mobile/src/session_replay/capture/capture_scheduler.dart';
-import 'package:newrelic_mobile/src/session_replay/capture/render_tree_walker.dart';
 
 import 'capture_test_utils.dart';
 
@@ -39,7 +38,7 @@ void main() {
   // timer pending, and checks before tear-downs run.
   CaptureScheduler scheduler({Duration interval = _second, CaptureFrame? Function()? capture}) =>
       CaptureScheduler(
-        capture: capture ?? () => RenderTreeWalker().capture(),
+        capture: capture ?? () => unmaskedWalker().capture(),
         onFrame: frames.add,
         interval: interval,
       );
@@ -135,7 +134,7 @@ void main() {
   testWidgets('an onFrame that throws does not escape', (tester) async {
     await tester.pumpWidget(const _Label(key: _label));
     final capture = CaptureScheduler(
-      capture: () => RenderTreeWalker().capture(),
+      capture: () => unmaskedWalker().capture(),
       onFrame: (_) => throw StateError('consumer failed'),
     );
     capture.start();

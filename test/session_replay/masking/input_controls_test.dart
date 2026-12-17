@@ -7,7 +7,6 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:newrelic_mobile/src/session_replay/capture/capture_frame.dart';
-import 'package:newrelic_mobile/src/session_replay/capture/render_tree_walker.dart';
 import 'package:newrelic_mobile/src/session_replay/masking/masking_config.dart';
 
 import '../capture/capture_test_utils.dart';
@@ -19,12 +18,12 @@ final MaskingConfig neither = config();
 
 bool masked(MaskingConfig config, CaptureNode node) => decideNode(engineWith(config), node).masked;
 
-CaptureNode textNode(String text) => nodeFor(RenderTreeWalker().capture()!, find.text(text));
+CaptureNode textNode(String text) => nodeFor(unmaskedWalker().capture()!, find.text(text));
 
 /// The text nodes drawn inside the widget [control] finds.
 List<CaptureNode> textNodesIn(Finder control) {
   final controlElement = control.evaluate().single;
-  return flatten(RenderTreeWalker().capture()!.root).where((node) {
+  return flatten(unmaskedWalker().capture()!.root).where((node) {
     if (node.kind != CaptureKind.text) return false;
     var inside = false;
     node.element.visitAncestorElements((ancestor) {
@@ -62,7 +61,7 @@ void main() {
 
   testWidgets('the typed value follows maskUserInputText only', (tester) async {
     await tester.pumpWidget(app(TextField(controller: TextEditingController(text: 'typed'))));
-    final editable = flatten(RenderTreeWalker().capture()!.root).singleWhere((node) => node.kind == CaptureKind.editable);
+    final editable = flatten(unmaskedWalker().capture()!.root).singleWhere((node) => node.kind == CaptureKind.editable);
 
     expect(masked(appTextOnly, editable), isFalse);
     expect(masked(userInputOnly, editable), isTrue);
