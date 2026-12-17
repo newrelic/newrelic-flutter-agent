@@ -92,13 +92,15 @@ class CaptureEditable {
 class CaptureIcon {
   const CaptureIcon({required this.codePoint, this.fontFamily, this.color, required this.size});
 
-  final int codePoint;
+  /// Null when the icon is masked.
+  final int? codePoint;
   final String? fontFamily;
   final int? color;
   final double size;
 }
 
-/// An image node. [image] is a reference only; nothing reads its pixels here.
+/// An image node. [image] is a reference only; nothing reads its pixels here. It's null when
+/// the image is masked.
 @immutable
 class CaptureImage {
   const CaptureImage({
@@ -119,7 +121,8 @@ class CaptureImage {
 }
 
 /// One render box on screen. [renderObject] and [element] are references for later stages
-/// (node ids, masking); a node isn't kept past the frame it belongs to.
+/// (node ids, masking); a node isn't kept past the frame it belongs to. They still reach what
+/// masking hid, so a node's content is read only from its own fields.
 class CaptureNode {
   CaptureNode({
     required this.kind,
@@ -132,6 +135,9 @@ class CaptureNode {
     this.editable,
     this.icon,
     this.image,
+    this.masked = false,
+    this.blocked = false,
+    this.touchMasked = false,
   }) : children = children ?? <CaptureNode>[];
 
   final CaptureKind kind;
@@ -148,6 +154,16 @@ class CaptureNode {
   final CaptureEditable? editable;
   final CaptureIcon? icon;
   final CaptureImage? image;
+
+  /// Whether the node's content is hidden: masked text holds one `*` per character, and a
+  /// masked image or icon has no image or code point.
+  final bool masked;
+
+  /// Whether the node is drawn as a plain box: it has no content and no children.
+  final bool blocked;
+
+  /// Whether touches on the node are dropped.
+  final bool touchMasked;
 }
 
 /// What was on screen at [timestampMs] (milliseconds since the epoch).

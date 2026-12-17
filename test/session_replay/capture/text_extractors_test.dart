@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:newrelic_mobile/src/session_replay/capture/capture_frame.dart';
 import 'package:newrelic_mobile/src/session_replay/capture/extractors.dart';
-import 'package:newrelic_mobile/src/session_replay/capture/render_tree_walker.dart';
 
 import 'capture_test_utils.dart';
 
@@ -15,6 +14,17 @@ Widget ltr(Widget child) => Directionality(textDirection: TextDirection.ltr, chi
 
 CaptureNode only(CaptureFrame frame, CaptureKind kind) =>
     flatten(frame.root).singleWhere((node) => node.kind == kind);
+
+/// The text field's node as extracted, before masking replaces a password field's content.
+CaptureNode extractedEditable() {
+  CaptureNode? editable;
+  unmaskedWalker(extractor: (element, box, rect, icon) {
+    final node = extractNode(element, box, rect, icon);
+    if (node.kind == CaptureKind.editable) editable = node;
+    return node;
+  }).capture();
+  return editable!;
+}
 
 void main() {
   testWidgets('Text gives a text node with its style', (tester) async {
@@ -31,7 +41,7 @@ void main() {
       ),
     )));
 
-    final node = nodeFor(RenderTreeWalker().capture()!, find.text('Hello'));
+    final node = nodeFor(unmaskedWalker().capture()!, find.text('Hello'));
 
     expect(node.kind, CaptureKind.text);
     expect(node.text!.text, 'Hello');
@@ -51,7 +61,7 @@ void main() {
       child: Text('big', style: TextStyle(fontSize: 10)),
     )));
 
-    final node = nodeFor(RenderTreeWalker().capture()!, find.text('big'));
+    final node = nodeFor(unmaskedWalker().capture()!, find.text('big'));
 
     expect(node.text!.style.fontSize, 20);
   });
@@ -64,7 +74,7 @@ void main() {
       ]),
     )));
 
-    final node = only(RenderTreeWalker().capture()!, CaptureKind.text);
+    final node = only(unmaskedWalker().capture()!, CaptureKind.text);
 
     expect(node.text!.text, 'ab');
     expect(node.text!.style.color, 0xFF00FF00);
@@ -78,7 +88,7 @@ void main() {
       TextSpan(text: 'b'),
     ]))));
 
-    final frame = RenderTreeWalker().capture()!;
+    final frame = unmaskedWalker().capture()!;
 
     expect(only(frame, CaptureKind.text).text!.text, 'ab');
     expect(nodeFor(frame, find.byKey(inline)).rect.size, const Size(5, 5));
@@ -89,7 +99,7 @@ void main() {
       home: Material(child: TextField(controller: TextEditingController(text: 'typed'))),
     ));
 
-    final node = only(RenderTreeWalker().capture()!, CaptureKind.editable);
+    final node = only(unmaskedWalker().capture()!, CaptureKind.editable);
 
     expect(node.editable!.text, 'typed');
     expect(node.editable!.obscureText, isFalse);
@@ -100,7 +110,7 @@ void main() {
       home: Material(child: TextField(obscureText: true, controller: TextEditingController(text: 'secret'))),
     ));
 
-    final node = only(RenderTreeWalker().capture()!, CaptureKind.editable);
+    final node = extractedEditable();
 
     expect(node.editable!.obscureText, isTrue);
     expect(node.editable!.text, '••••••');
@@ -118,7 +128,7 @@ void main() {
       await tester.pump();
     }
 
-    final node = only(RenderTreeWalker().capture()!, CaptureKind.editable);
+    final node = extractedEditable();
 
     expect(node.editable!.text, '••••••');
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
@@ -126,7 +136,7 @@ void main() {
   testWidgets('an Icon gives an icon node', (tester) async {
     await tester.pumpWidget(ltr(const Icon(Icons.add, size: 30, color: Color(0xFFFF0000))));
 
-    final node = nodeFor(RenderTreeWalker().capture()!, find.byType(RichText));
+    final node = nodeFor(unmaskedWalker().capture()!, find.byType(RichText));
 
     expect(node.kind, CaptureKind.icon);
     expect(node.icon!.codePoint, Icons.add.codePoint);
@@ -144,7 +154,7 @@ void main() {
     ])));
     final failingBox = tester.renderObject(find.byKey(failing));
 
-    final frame = RenderTreeWalker(extractor: (element, box, rect, icon) {
+    final frame = unmaskedWalker(extractor: (element, box, rect, icon) {
       if (identical(box, failingBox)) throw StateError('extractor failed');
       return extractNode(element, box, rect, icon);
     }).capture()!;
