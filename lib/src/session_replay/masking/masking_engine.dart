@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
 
 import '../capture/capture_frame.dart';
 import 'mask_signals.dart';
@@ -20,6 +21,7 @@ class MaskContext {
     this.blocked = false,
     this.ruleState = MaskRuleState.none,
     this.overrides = MaskOverrides.none,
+    this.inputControl = false,
   });
 
   static const MaskContext root = MaskContext();
@@ -29,6 +31,9 @@ class MaskContext {
 
   /// Each flag's override, resolved down the tree: a `true` can't be turned off below it.
   final MaskOverrides overrides;
+
+  /// Whether the element is inside a text field or a picker.
+  final bool inputControl;
 }
 
 /// What masking decided for one node.
@@ -62,11 +67,13 @@ class MaskingEngine {
   /// source throws.
   MaskContext enter(MaskContext parent, Element element) {
     final signals = _signals.signalsOf(element);
-    if (identical(signals, MaskSignals.none)) return parent;
+    final inputControl = parent.inputControl || _isInputControl(element.widget);
+    if (identical(signals, MaskSignals.none) && inputControl == parent.inputControl) return parent;
     return MaskContext(
       blocked: parent.blocked || signals.block,
       ruleState: _ruleState(parent.ruleState, signals),
       overrides: _overrides(parent.overrides, signals.overrides),
+      inputControl: inputControl,
     );
   }
 
@@ -83,6 +90,7 @@ class MaskingEngine {
         maskAllImages: overrides.maskAllImages,
         maskAllUserTouches: true,
       ),
+      inputControl: parent.inputControl,
     );
   }
 
@@ -96,7 +104,9 @@ class MaskingEngine {
     final overrides = context.overrides;
     final kind = node.kind;
     if (kind == CaptureKind.text) {
-      return _masks(context, overrides.maskApplicationText, config.maskApplicationText);
+      final masksAsAppText = _masks(context, overrides.maskApplicationText, config.maskApplicationText);
+      if (!context.inputControl) return masksAsAppText;
+      return masksAsAppText || _masks(context, overrides.maskUserInputText, config.maskUserInputText);
     }
     if (kind == CaptureKind.editable) {
       if (node.editable?.obscureText ?? true) return true;
@@ -128,6 +138,20 @@ class MaskingEngine {
     }
     return config.maskAllUserTouches;
   }
+
+  /// A control whose text mixes what native splits into user input (a placeholder, a picked
+  /// value) and app labels (a field's label or helper text). Its text takes both flags.
+  static bool _isInputControl(Widget widget) =>
+      widget is InputDecorator ||
+      widget is CupertinoTextField ||
+      widget is CupertinoDatePicker ||
+      widget is CupertinoTimerPicker ||
+      widget is CupertinoPicker ||
+      widget is DropdownButton ||
+      widget is CalendarDatePicker ||
+      widget is DatePickerDialog ||
+      widget is DateRangePickerDialog ||
+      widget is TimePickerDialog;
 
   static MaskRuleState _ruleState(MaskRuleState parent, MaskSignals signals) {
     if (parent == MaskRuleState.masked || signals.mask) return MaskRuleState.masked;
