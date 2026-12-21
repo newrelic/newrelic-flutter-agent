@@ -16,3 +16,6 @@ android/gradlew.bat
 build/
 coverage/
 .DS_Store
+# Swift Package Manager
+.build/
+.swiftpm/
