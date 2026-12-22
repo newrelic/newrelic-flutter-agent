@@ -1,0 +1,91 @@
+name: SDK compatibility
+
+# Guards the Flutter/Dart floor declared in pubspec.yaml. The plugin must resolve
+# (`flutter pub get`) in a fresh `flutter create` app and pass its tests on the
+# lowest Flutter version pubspec.yaml allows, and on the latest stable 3.x.
+#
+# The floor job reads the version from the `environment.flutter` constraint in
+# pubspec.yaml, so raising the constraint automatically raises the version
+# tested here, and a dependency bump that silently lifts the real floor (for
+# example a `stack_trace` release that needs a newer Dart) fails this job.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-compatibility-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compatibility:
+    name: Flutter ${{ matrix.sdk }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [floor, stable]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Not using subosito/flutter-action: it nests an unpinned `actions/cache`,
+      # which the repo's SHA-pinning policy rejects. Clone the SDK directly.
+      - name: Resolve Flutter version
+        id: flutter_version
+        run: |
+          if [ "${{ matrix.sdk }}" = "floor" ]; then
+            FLUTTER_VERSION=$(grep -E '^  flutter: *"?>=' pubspec.yaml | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          else
+            FLUTTER_VERSION=$(curl -fsSL https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json \
+              | jq -r '[.releases[] | select(.channel == "stable") | select(.version | startswith("3."))][0].version')
+          fi
+          if [ -z "$FLUTTER_VERSION" ] || [ "$FLUTTER_VERSION" = "null" ]; then
+            echo "::error::Could not resolve the ${{ matrix.sdk }} Flutter version"
+            exit 1
+          fi
+          echo "version=$FLUTTER_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Flutter
+        run: |
+          echo "Installing Flutter ${{ steps.flutter_version.outputs.version }}"
+          git clone --depth 1 --branch "${{ steps.flutter_version.outputs.version }}" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/flutter/bin/cache/dart-sdk/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+
+      - name: Resolve plugin dependencies
+        run: flutter pub get
+
+      - name: Run unit tests
+        run: flutter test
+
+      # A fresh app is the scenario that broke: `flutter create` adds a
+      # `flutter_test` dev dependency, which pins `stack_trace` per SDK.
+      - name: Resolve and analyze in a fresh app
+        run: |
+          APP_DIR="$RUNNER_TEMP/consumer_app"
+          flutter create --platforms=android,ios "$APP_DIR"
+          cd "$APP_DIR"
+          flutter pub add newrelic_mobile --path "$GITHUB_WORKSPACE"
+          cat > lib/main.dart <<'EOF'
+          import 'package:flutter/material.dart';
+          import 'package:newrelic_mobile/config.dart';
+          import 'package:newrelic_mobile/newrelic_mobile.dart';
+
+          void main() {
+            NewrelicMobile.instance.start(Config(accessToken: 'TOKEN'), () {
+              runApp(const MaterialApp(home: SizedBox()));
+            });
+          }
+          EOF
+          rm -f test/widget_test.dart
+          flutter analyze
