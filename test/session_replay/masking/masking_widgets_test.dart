@@ -256,6 +256,7 @@ void main() {
     for (final marker in <Widget Function(Widget)>[
       (child) => NewRelicMask(child: child),
       (child) => NewRelicUnmask(child: child),
+      (child) => NewRelicBlock(child: child),
     ]) {
       await tester.pumpWidget(app(Column(children: [marker(const Text('Hello'))])));
       expect(nodeFor(unmaskedWalker().capture()!, find.text('Hello')).rect, bare);

@@ -17,7 +17,7 @@ import 'package:flutter/widgets.dart';
 /// Masks everything under it in session replay: text, text input, images and icons, and, when the
 /// agent's masking mode is custom, touches.
 ///
-/// A mask wins over an [NewRelicUnmask] below it. Password fields are always masked, whatever
+/// A mask wins over a [NewRelicUnmask] below it. Password fields are always masked, whatever
 /// wraps them.
 ///
 /// Masking follows where a widget is built. What Flutter builds elsewhere doesn't inherit a
