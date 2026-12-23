@@ -14,7 +14,8 @@ import 'package:flutter/widgets.dart';
 // bottom sheets, menus, dropdowns, tooltips), and not a Hero while it flies. Put the marker
 // inside the builder of what you want covered.
 
-/// Masks everything under it in session replay: text, text input, images and icons, and touches.
+/// Masks everything under it in session replay: text, text input, images and icons, and, when the
+/// agent's masking mode is custom, touches.
 ///
 /// A mask wins over an [NewRelicUnmask] below it. Password fields are always masked, whatever
 /// wraps them.
@@ -23,7 +24,11 @@ import 'package:flutter/widgets.dart';
 /// marker around it: routes, overlay entries and Hero flights. Put the marker inside:
 ///
 /// * a Hero's `child`, so the flying copy is masked;
-/// * the builder of a dialog, bottom sheet or menu.
+/// * the builder of a dialog, bottom sheet or menu;
+/// * a `SnackBar`'s `content`: a `SnackBar` is built by the Scaffold, not where you call
+///   `showSnackBar`;
+/// * a slot that needs a particular widget type, such as `Scaffold.appBar` (it needs a
+///   `PreferredSizeWidget`): a marker can't wrap that slot, so put it inside that widget.
 ///
 /// ```dart
 /// NewRelicMask(child: Text(user.cardNumber))

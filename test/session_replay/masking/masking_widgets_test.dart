@@ -47,7 +47,7 @@ void main() {
 
       final texts = textsOf(unmaskedWalker().capture()!);
 
-      expect(texts, containsAll(['***', '***']));
+      expect(texts.where((text) => text == '***'), hasLength(2));
       expect(texts, isNot(contains('One')));
       expect(texts, isNot(contains('Two')));
     });
@@ -136,7 +136,7 @@ void main() {
       expect(nodeFor(frame, find.text('Shown')).masked, isFalse);
     });
 
-    testWidgets('an unmask holds below an unmask and the mask outside it keeps its own', (tester) async {
+    testWidgets('an unmask and a sibling mask each keep their own', (tester) async {
       await tester.pumpWidget(app(const Column(children: [
         NewRelicUnmask(child: Padding(padding: EdgeInsets.all(2), child: Text('Deep'))),
         NewRelicMask(child: Text('Hidden')),
