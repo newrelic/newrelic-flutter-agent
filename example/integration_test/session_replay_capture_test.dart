@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:newrelic_mobile/newrelic_session_replay_masking.dart';
 // ignore: implementation_imports
 import 'package:newrelic_mobile/src/session_replay/capture/capture_frame.dart';
 // ignore: implementation_imports
@@ -73,5 +74,21 @@ void main() {
     expect(textNode(byDefault, 'label').text!.text, '*****');
     expect(textNode(userInputOnly, 'hint').masked, isTrue);
     expect(textNode(userInputOnly, 'label').masked, isFalse);
+  });
+
+  testWidgets('a NewRelicMask masks what it wraps on an obfuscated build', (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: Material(
+        child: Column(children: [NewRelicMask(child: Text('private')), Text('public')]),
+      ),
+    ));
+
+    final frame = RenderTreeWalker(
+      masking: MaskingEngine(config: textFlags(applicationText: false, userInputText: false)),
+    ).capture()!;
+
+    expect(textNode(frame, 'private').text!.text, '*******');
+    expect(textNode(frame, 'private').masked, isTrue);
+    expect(textNode(frame, 'public').text!.text, 'public');
   });
 }
