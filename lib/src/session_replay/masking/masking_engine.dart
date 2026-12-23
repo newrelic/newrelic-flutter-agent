@@ -7,6 +7,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../capture/capture_frame.dart';
+import 'marker_mask_signals.dart';
 import 'mask_signals.dart';
 import 'masking_config.dart';
 
@@ -58,7 +59,7 @@ class MaskDecision {
 
 /// Decides, as native does, what of each captured node session replay shows.
 class MaskingEngine {
-  MaskingEngine({required this.config, MaskSignalSource signals = const NoMaskSignals()}) : _signals = signals;
+  MaskingEngine({required this.config, MaskSignalSource signals = const MarkerMaskSignals()}) : _signals = signals;
 
   final MaskingConfig config;
   final MaskSignalSource _signals;
