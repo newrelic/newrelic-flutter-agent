@@ -130,6 +130,8 @@ import 'package:newrelic_mobile/newrelic_mobile.dart';
 
          // iOS Specific
         // Optional: Enable or disable background reporting functionality.
+        // Setting this to true also requires starting the agent natively on iOS.
+        // See "iOS: background reporting requires a native start" below.
          backgroundReportingEnabled: false,
 
          // iOS Specific 
@@ -187,6 +189,63 @@ NewrelicMobile.instance.recordError(error, stackTrace);
 ```
 
 AppToken is platform-specific. You need to generate the seprate token for Android and iOS apps.
+
+### iOS: background reporting requires a native start
+
+Background reporting (`backgroundReportingEnabled: true`) is an iOS-only feature. It registers a
+`BGTaskScheduler` launch handler, and iOS only allows that registration **before**
+`application(_:didFinishLaunchingWithOptions:)` returns. `NewrelicMobile.instance.start` and
+`startAgent` run from Dart, after the app has finished launching, so it is too late to register the
+handler. If you only start the agent from Dart with `backgroundReportingEnabled: true`, the app can
+terminate on launch with:
+
+```
+*** Terminating app due to uncaught exception 'NSInternalInconsistencyException',
+reason: 'All launch handlers must be registered before application finishes launching'
+```
+
+This is an iOS platform limitation. To use background reporting, start the iOS agent natively in your
+`AppDelegate`, before `didFinishLaunchingWithOptions` returns:
+
+```swift
+import Flutter
+import UIKit
+import NewRelic
+
+@main
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  override func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+  ) -> Bool {
+    // Must run before this method returns.
+    NewRelic.enableFeatures(NRMAFeatureFlags.NRFeatureFlag_BackgroundReporting)
+    NewRelic.setPlatform(NRMAApplicationPlatform.platform_Flutter)
+    NewRelic.start(withApplicationToken: "<IOS-APP-TOKEN>")
+
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+  // ...
+}
+```
+
+If your `AppDelegate` is different, for example it does not use `FlutterImplicitEngineDelegate`, add
+the same three `NewRelic` calls at the top of `didFinishLaunchingWithOptions`. They are the calls the
+plugin makes when it starts the agent from Dart. Anything the agent reads only while it starts, such
+as a custom collector address (`NewRelic.start(withApplicationToken:andCollectorAddress:andCrashCollectorAddress:)`),
+must also be set in the native start.
+
+Then keep starting the agent from Dart, with `backgroundReportingEnabled: true` in the `Config`, so
+the Dart-side instrumentation (error, network and navigation tracking) still runs. The iOS agent can
+only be started once per launch, so the native start is the one that takes effect and the Dart start
+does not start it again. Keep `backgroundReportingEnabled: true` in the `Config`: when it is `false`,
+the Dart start turns the feature back off.
+
+iOS agent releases that include the fix for this crash no longer terminate the app when the agent
+starts late. They log an error and skip background refresh for that launch, so starting the agent
+natively is still required to get background reporting.
+
+Android is not affected.
 
 ## Screen Tracking Events
 
@@ -521,6 +580,15 @@ After installing the Flutter agent and waiting at least 5 minutes, no http data 
 
 **Solution**
 If no http data appears after you wait at least five minutes, check you are not overriding HttpOverrides.global inside your flutter app.  
+
+
+**The iOS app crashes on launch with "All launch handlers must be registered before application finishes launching":**
+
+**Problem**
+The app terminates with an `NSInternalInconsistencyException` right after launch on iOS when `backgroundReportingEnabled` is `true` and the agent is started only from Dart.
+
+**Solution**
+Background reporting needs the iOS agent to be started natively, before `didFinishLaunchingWithOptions` returns. See [iOS: background reporting requires a native start](#ios-background-reporting-requires-a-native-start). If you do not need background reporting, set `backgroundReportingEnabled: false`.
 
 
 **Crash reports may not be sent when ProGuard rules are not properly configured for New Relic in hybrid Android applications.**
