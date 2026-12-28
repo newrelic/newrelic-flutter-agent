@@ -6,6 +6,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:newrelic_mobile/src/session_replay/capture/capture_frame.dart';
 import 'package:newrelic_mobile/src/session_replay/rrweb/node_id_allocator.dart';
 import 'package:newrelic_mobile/src/session_replay/rrweb/touch_encoder.dart';
 
@@ -147,5 +148,62 @@ void main() {
     encoder.handle(down(const Offset(20, 20)));
     encoder.reset();
     expect(encoder.handle(up(const Offset(20, 20))), isEmpty);
+  });
+
+  group('clipping', () {
+    final root = newRenderObject();
+    final pad = newRenderObject();
+    final viewport = newRenderObject();
+    final item = newRenderObject();
+
+    CaptureFrame scrollFrame({required bool clips}) => fakeFrame(
+          fakeNode(
+            renderObject: root,
+            rect: const Rect.fromLTWH(0, 0, 100, 1000),
+            children: [
+              fakeNode(renderObject: pad, rect: const Rect.fromLTWH(0, 100, 100, 200), touchMasked: true),
+              fakeNode(
+                renderObject: viewport,
+                rect: const Rect.fromLTWH(0, 300, 100, 500),
+                style: CaptureStyle(clips: clips),
+                children: [fakeNode(renderObject: item, rect: const Rect.fromLTWH(0, 250, 100, 100))],
+              ),
+            ],
+          ),
+        );
+
+    test('a child clipped away by its parent is not hit outside the parent', () {
+      final frame = scrollFrame(clips: true);
+      expect(hitTestFrame(frame, const Offset(50, 270))!.renderObject, same(pad));
+      expect(hitTestFrame(frame, const Offset(50, 320))!.renderObject, same(item));
+    });
+
+    test('a touch on a masked region under a clipped-away list item is dropped', () {
+      encoder.frame = scrollFrame(clips: true);
+      expect(encoder.handle(down(const Offset(50, 270))), isEmpty);
+      expect(encoder.handle(up(const Offset(50, 270))), isEmpty);
+      expect(encoder.handle(down(const Offset(50, 320), pointer: 2)), hasLength(1));
+    });
+
+    test('a parent that does not clip does not hide a child outside its rect', () {
+      expect(hitTestFrame(scrollFrame(clips: false), const Offset(50, 270))!.renderObject, same(item));
+    });
+
+    test('overlapping siblings: the last painted one wins', () {
+      final first = newRenderObject();
+      final second = newRenderObject();
+      final frame = fakeFrame(
+        fakeNode(
+          renderObject: root,
+          rect: const Rect.fromLTWH(0, 0, 100, 200),
+          children: [
+            fakeNode(renderObject: first, rect: const Rect.fromLTWH(0, 0, 50, 50)),
+            fakeNode(renderObject: second, rect: const Rect.fromLTWH(25, 25, 50, 50)),
+          ],
+        ),
+      );
+      expect(hitTestFrame(frame, const Offset(30, 30))!.renderObject, same(second));
+      expect(hitTestFrame(frame, const Offset(10, 10))!.renderObject, same(first));
+    });
   });
 }

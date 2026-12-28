@@ -10,11 +10,15 @@ import 'node_id_allocator.dart';
 import 'rrweb_constants.dart';
 
 /// The node under [point]: the deepest, last-painted one whose rect holds it, or null.
-/// Children aren't pruned by their parent's rect, because a child can paint outside it.
+/// A node that clips its children hides them outside its rect, so they're skipped when [point]
+/// isn't inside it. Other parents don't prune their children, because a child can paint outside
+/// its parent.
 CaptureNode? hitTestFrame(CaptureFrame frame, Offset point) {
   CaptureNode? hit;
   void visit(CaptureNode node) {
-    if (node.rect.contains(point)) hit = node;
+    final inside = node.rect.contains(point);
+    if (inside) hit = node;
+    if (node.style.clips && !inside) return;
     node.children.forEach(visit);
   }
 
