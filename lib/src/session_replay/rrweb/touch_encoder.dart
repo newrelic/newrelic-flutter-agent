@@ -81,8 +81,8 @@ class TouchEncoder {
   List<Map<String, dynamic>> _down(PointerDownEvent event) {
     final current = frame;
     final hit = current == null ? null : hitTestFrame(current, event.position);
-    final keep = hit != null && !hit.touchMasked && !hit.blocked;
-    final touch = _Touch(nodeId: keep ? _ids.idFor(hit.renderObject) : null);
+    final nodeId = (hit == null || hit.touchMasked || hit.blocked) ? null : _ids.idFor(hit.renderObject);
+    final touch = _Touch(nodeId: nodeId);
     _touches[event.pointer] = touch;
     if (touch.dropped) return <Map<String, dynamic>>[];
     return <Map<String, dynamic>>[_interaction(RRWebMouseInteraction.touchStart, touch.nodeId!, event.position)];
