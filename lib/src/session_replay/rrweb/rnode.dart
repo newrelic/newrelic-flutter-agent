@@ -39,7 +39,19 @@ class RNode {
 
 /// A frame as rrweb nodes. [nodes] iterates in pre-order: a parent before its children.
 class RTree {
-  RTree({required this.rootId, required this.nodes, required this.size});
+  RTree({required this.rootId, required this.nodes, required this.size}) {
+    assert(() {
+      final seen = <int>{};
+      for (final node in nodes.values) {
+        if (nodes.containsKey(node.parentId) && !seen.contains(node.parentId)) {
+          throw AssertionError(
+              'RTree nodes must be in pre-order: node ${node.id} comes before its parent ${node.parentId}');
+        }
+        seen.add(node.id);
+      }
+      return true;
+    }());
+  }
 
   final int rootId;
   final Map<int, RNode> nodes;

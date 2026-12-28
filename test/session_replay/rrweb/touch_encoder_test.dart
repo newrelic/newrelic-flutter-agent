@@ -16,6 +16,7 @@ void main() {
   late NodeIdAllocator ids;
   late int now;
   late TouchEncoder encoder;
+  late CaptureFrame frame;
   final rootBox = newRenderObject();
   final button = newRenderObject();
   final secret = newRenderObject();
@@ -25,7 +26,7 @@ void main() {
     ids = NodeIdAllocator();
     now = 1000;
     encoder = TouchEncoder(ids: ids, clock: () => now);
-    encoder.frame = fakeFrame(
+    frame = fakeFrame(
       fakeNode(
         renderObject: rootBox,
         rect: const Rect.fromLTWH(0, 0, 100, 200),
@@ -36,16 +37,39 @@ void main() {
         ],
       ),
     );
+    encoder.frame = frame;
   });
+
+  HitNode hitTreeOf(CaptureFrame f) => HitNode.of(f.root, ids);
 
   PointerEvent down(Offset position, {int pointer = 1}) => PointerDownEvent(pointer: pointer, position: position);
   PointerEvent move(Offset position, {int pointer = 1}) => PointerMoveEvent(pointer: pointer, position: position);
   PointerEvent up(Offset position, {int pointer = 1}) => PointerUpEvent(pointer: pointer, position: position);
 
   test('hit-testing picks the deepest, last-painted node under the point', () {
-    expect(hitTestFrame(encoder.frame!, const Offset(20, 20))!.renderObject, same(button));
-    expect(hitTestFrame(encoder.frame!, const Offset(5, 5))!.renderObject, same(rootBox));
-    expect(hitTestFrame(encoder.frame!, const Offset(500, 500)), isNull);
+    final tree = hitTreeOf(frame);
+    expect(tree.hit(const Offset(20, 20))!.nodeId, ids.idFor(button));
+    expect(tree.hit(const Offset(5, 5))!.nodeId, ids.idFor(rootBox));
+    expect(tree.hit(const Offset(500, 500)), isNull);
+  });
+
+  test('the encoder keeps a copy of the frame, not the frame', () {
+    final id = ids.idFor(button);
+    frame.root.children.clear();
+    expect((encoder.handle(down(const Offset(20, 20))).single['data'] as Map)['id'], id);
+    expect(encoder.handle(down(const Offset(20, 120), pointer: 2)), isEmpty);
+  });
+
+  test('an ignored event returns one shared, unmodifiable empty list', () {
+    final hover = PointerHoverEvent(position: const Offset(20, 20));
+    final first = encoder.handle(hover);
+    final second = encoder.handle(PointerHoverEvent(position: const Offset(30, 30)));
+    expect(first, isEmpty);
+    expect(identical(first, second), isTrue);
+    expect(() => first.add(<String, dynamic>{}), throwsUnsupportedError);
+    expect(encoder.handle(down(const Offset(20, 20))), hasLength(1));
+    expect(encoder.handle(up(const Offset(20, 20))), hasLength(1));
+    expect(encoder.flush(), isNot(same(encoder.flush())));
   });
 
   test('a tap is a touch start and a touch end on the node under it', () {
@@ -174,8 +198,8 @@ void main() {
 
     test('a child clipped away by its parent is not hit outside the parent', () {
       final frame = scrollFrame(clips: true);
-      expect(hitTestFrame(frame, const Offset(50, 270))!.renderObject, same(pad));
-      expect(hitTestFrame(frame, const Offset(50, 320))!.renderObject, same(item));
+      expect(hitTreeOf(frame).hit(const Offset(50, 270))!.nodeId, ids.idFor(pad));
+      expect(hitTreeOf(frame).hit(const Offset(50, 320))!.nodeId, ids.idFor(item));
     });
 
     test('a touch on a masked region under a clipped-away list item is dropped', () {
@@ -186,7 +210,7 @@ void main() {
     });
 
     test('a parent that does not clip does not hide a child outside its rect', () {
-      expect(hitTestFrame(scrollFrame(clips: false), const Offset(50, 270))!.renderObject, same(item));
+      expect(hitTreeOf(scrollFrame(clips: false)).hit(const Offset(50, 270))!.nodeId, ids.idFor(item));
     });
 
     test('overlapping siblings: the last painted one wins', () {
@@ -202,8 +226,8 @@ void main() {
           ],
         ),
       );
-      expect(hitTestFrame(frame, const Offset(30, 30))!.renderObject, same(second));
-      expect(hitTestFrame(frame, const Offset(10, 10))!.renderObject, same(first));
+      expect(hitTreeOf(frame).hit(const Offset(30, 30))!.nodeId, ids.idFor(second));
+      expect(hitTreeOf(frame).hit(const Offset(10, 10))!.nodeId, ids.idFor(first));
     });
   });
 }

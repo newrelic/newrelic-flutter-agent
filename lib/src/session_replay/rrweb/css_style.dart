@@ -9,12 +9,19 @@ import '../capture/capture_frame.dart';
 
 /// [value] with at most two decimals and no trailing zeros: `1`, `0.5`, `12.35`.
 String formatNumber(double value) {
-  var text = value.toStringAsFixed(2);
-  if (text.contains('.')) {
-    text = text.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+  final text = value.toStringAsFixed(2);
+  // NaN and Infinity have no decimal point, and integers keep their zeros: "100" stays "100".
+  final point = text.indexOf('.');
+  if (point < 0) return text;
+  var end = text.length;
+  while (end > point && text.codeUnitAt(end - 1) == _zero) {
+    end--;
   }
-  return text;
+  if (end == point + 1) end = point;
+  return text.substring(0, end);
 }
+
+const int _zero = 0x30;
 
 /// [argb] as `#rrggbb`, or `rgba(...)` when it isn't opaque.
 String cssColor(int argb) {

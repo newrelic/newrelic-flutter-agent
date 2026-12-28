@@ -41,6 +41,10 @@ typedef ReplayEventSink = void Function(List<Map<String, dynamic>> events);
 /// the transition has settled. If that never happens, the first frame at least [maxTransitionHold]
 /// after the first held one ends the hold and takes the snapshot anyway.
 ///
+/// While running, the gesture binding's pointer router holds a reference to the recorder, from
+/// [start] until [stop]. An owner must call [stop] on teardown, or the recorder (and what it
+/// retains) stays alive.
+///
 /// If handling a frame fails (encoding, diffing or the sink), the next frame is a full snapshot
 /// so the player never receives a mutation without a base to apply it to.
 class SessionReplayRecorder {
@@ -106,6 +110,8 @@ class SessionReplayRecorder {
 
   bool get isRunning => _running;
 
+  /// Starts recording. Unless [attachPointerRoute] is off, the gesture binding's pointer router
+  /// keeps a reference to this recorder until [stop], so call [stop] when the owner is torn down.
   void start() {
     if (_running) return;
     if (attachPointerRoute) GestureBinding.instance.pointerRouter.addGlobalRoute(handlePointer);
@@ -114,7 +120,8 @@ class SessionReplayRecorder {
     ReplayRouteSignals.attach(this, onTransitionStart: holdForTransition, onSettled: requestFullSnapshot);
   }
 
-  /// Stops recording and forgets the frame. A later [start] begins with a full snapshot.
+  /// Stops recording, removes the pointer route (releasing the router's reference to this
+  /// recorder) and forgets the frame. Owners must call it on teardown. A later [start] begins with a full snapshot.
   void stop() {
     if (!_running) return;
     _running = false;

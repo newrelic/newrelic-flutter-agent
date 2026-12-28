@@ -41,6 +41,20 @@ List<int> _addedIds(Map<String, dynamic> diff) =>
     _list(diff, 'adds').map((add) => (add['node'] as Map<String, dynamic>)['id'] as int).toList();
 
 void main() {
+  test('an RTree whose child precedes its parent fails its pre-order assertion', () {
+    final child = node(11, 10);
+    final parent = root();
+    expect(
+      () => RTree(
+        rootId: 10,
+        nodes: <int, RNode>{11: child, 10: parent},
+        size: const Size(100, 100),
+      ),
+      throwsA(isA<AssertionError>()),
+    );
+    expect(treeOf([root(), node(11, 10)]).nodes.keys, [10, 11]);
+  });
+
   test('an unchanged frame produces no diff', () {
     expect(_differ.diff(treeOf([root(), node(11, 10)]), treeOf([root(), node(11, 10)])), isNull);
   });

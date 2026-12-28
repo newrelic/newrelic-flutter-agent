@@ -3,27 +3,64 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import 'dart:ui';
+
 import 'package:flutter/gestures.dart';
 
 import '../capture/capture_frame.dart';
 import 'node_id_allocator.dart';
 import 'rrweb_constants.dart';
 
-/// The node under [point]: the deepest, last-painted one whose rect holds it, or null.
-/// A node that clips its children hides them outside its rect, so they're skipped when [point]
-/// isn't inside it. Other parents don't prune their children, because a child can paint outside
-/// its parent.
-CaptureNode? hitTestFrame(CaptureFrame frame, Offset point) {
-  CaptureNode? hit;
-  void visit(CaptureNode node) {
-    final inside = node.rect.contains(point);
-    if (inside) hit = node;
-    if (node.style.clips && !inside) return;
-    node.children.forEach(visit);
-  }
+/// What a touch needs to know about one captured node, copied out of the frame so that the
+/// render objects, elements and images behind it aren't kept alive.
+class HitNode {
+  const HitNode({
+    required this.rect,
+    required this.nodeId,
+    required this.dropsTouches,
+    required this.clips,
+    required this.children,
+  });
 
-  visit(frame.root);
-  return hit;
+  final Rect rect;
+
+  /// The rrweb id of the node's element.
+  final int nodeId;
+
+  /// Whether a touch that starts here is dropped: the node is blocked or touch-masked.
+  final bool dropsTouches;
+
+  /// Whether the node hides its children outside [rect].
+  final bool clips;
+
+  /// In paint order.
+  final List<HitNode> children;
+
+  /// Copies [node] and its descendants, taking ids from [ids].
+  static HitNode of(CaptureNode node, NodeIdAllocator ids) => HitNode(
+        rect: node.rect,
+        nodeId: ids.idFor(node.renderObject),
+        dropsTouches: node.touchMasked || node.blocked,
+        clips: node.style.clips,
+        children: List<HitNode>.unmodifiable(node.children.map((child) => HitNode.of(child, ids))),
+      );
+
+  /// The node under [point]: the deepest, last-painted one whose rect holds it, or null.
+  /// A node that clips its children hides them outside its rect, so they're skipped when [point]
+  /// isn't inside it. Other parents don't prune their children, because a child can paint outside
+  /// its parent.
+  HitNode? hit(Offset point) {
+    HitNode? found;
+    void visit(HitNode node) {
+      final inside = node.rect.contains(point);
+      if (inside) found = node;
+      if (node.clips && !inside) return;
+      node.children.forEach(visit);
+    }
+
+    visit(this);
+    return found;
+  }
 }
 
 class _Move {
@@ -44,7 +81,7 @@ class _Touch {
 }
 
 /// Turns pointer events into rrweb touch events. Whether a touch is kept is decided where it
-/// starts, from [frame]: one inside a blocked or touch-masked node, or with no frame to check,
+/// starts, from the frame set with [frame]: one inside a blocked or touch-masked node, or with no frame to check,
 /// is dropped whole.
 class TouchEncoder {
   TouchEncoder({required NodeIdAllocator ids, required int Function() clock, this.moveFlushMs = 500})
@@ -57,17 +94,25 @@ class TouchEncoder {
   /// How long moves may wait in the buffer before they're sent.
   final int moveFlushMs;
 
-  /// The last frame captured.
-  CaptureFrame? frame;
+  HitNode? _hitTree;
+
+  /// Sets the last frame captured; null forgets it. Only what hit-testing needs is copied, so
+  /// the frame, its render objects and its images are not retained.
+  set frame(CaptureFrame? value) {
+    _hitTree = value == null ? null : HitNode.of(value.root, _ids);
+  }
 
   final Map<int, _Touch> _touches = <int, _Touch>{};
+
+  /// Returned for every event that completes nothing. Shared, so callers must not modify it.
+  static const List<Map<String, dynamic>> _none = <Map<String, dynamic>>[];
 
   /// The events [event] completes, if any.
   List<Map<String, dynamic>> handle(PointerEvent event) {
     if (event is PointerDownEvent) return _down(event);
     if (event is PointerMoveEvent) return _move(event);
     if (event is PointerUpEvent || event is PointerCancelEvent) return _end(event);
-    return <Map<String, dynamic>>[];
+    return _none;
   }
 
   /// The moves still buffered, as events.
@@ -83,27 +128,26 @@ class TouchEncoder {
   void reset() => _touches.clear();
 
   List<Map<String, dynamic>> _down(PointerDownEvent event) {
-    final current = frame;
-    final hit = current == null ? null : hitTestFrame(current, event.position);
-    final nodeId = (hit == null || hit.touchMasked || hit.blocked) ? null : _ids.idFor(hit.renderObject);
+    final hit = _hitTree?.hit(event.position);
+    final nodeId = (hit == null || hit.dropsTouches) ? null : hit.nodeId;
     final touch = _Touch(nodeId: nodeId);
     _touches[event.pointer] = touch;
-    if (touch.dropped) return <Map<String, dynamic>>[];
+    if (touch.dropped) return _none;
     return <Map<String, dynamic>>[_interaction(RRWebMouseInteraction.touchStart, touch.nodeId!, event.position)];
   }
 
   List<Map<String, dynamic>> _move(PointerMoveEvent event) {
     final touch = _touches[event.pointer];
-    if (touch == null || touch.dropped) return <Map<String, dynamic>>[];
+    if (touch == null || touch.dropped) return _none;
     final now = _clock();
     touch.moves.add(_Move(event.position.dx, event.position.dy, now));
-    if (now - touch.moves.first.timestamp < moveFlushMs) return <Map<String, dynamic>>[];
+    if (now - touch.moves.first.timestamp < moveFlushMs) return _none;
     return <Map<String, dynamic>>[_moveEvent(touch)!];
   }
 
   List<Map<String, dynamic>> _end(PointerEvent event) {
     final touch = _touches.remove(event.pointer);
-    if (touch == null || touch.dropped) return <Map<String, dynamic>>[];
+    if (touch == null || touch.dropped) return _none;
     final events = <Map<String, dynamic>>[];
     final moves = _moveEvent(touch);
     if (moves != null) events.add(moves);

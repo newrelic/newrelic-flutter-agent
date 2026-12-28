@@ -23,6 +23,17 @@ void main() {
     expect(formatNumber(12.346), '12.35');
   });
 
+  test('formatNumber keeps the zeros of whole numbers and trims only fractional ones', () {
+    expect(formatNumber(10), '10');
+    expect(formatNumber(100), '100');
+    expect(formatNumber(0.1), '0.1');
+    expect(formatNumber(0.05), '0.05');
+    expect(formatNumber(-1.5), '-1.5');
+    expect(formatNumber(-0.001), '-0');
+    expect(formatNumber(double.nan), 'NaN');
+    expect(formatNumber(double.infinity), 'Infinity');
+  });
+
   test('writes opaque colors as hex and translucent ones as rgba', () {
     expect(cssColor(0xFF112233), '#112233');
     expect(cssColor(0x80FF0000), 'rgba(255, 0, 0, 0.5)');
