@@ -210,6 +210,117 @@ void main() {
     expect(types(batches[1]), [4, 2]);
   });
 
+  group('holding for a route transition', () {
+    const moved = Rect.fromLTWH(5, 0, 10, 10);
+
+    test('a held frame emits nothing, and the snapshot after the settle is a meta and a full snapshot', () {
+      recorder.onFrame(frame());
+      recorder.holdForTransition();
+      recorder.onFrame(frame(ts: 1100, childRect: moved));
+      recorder.onFrame(frame(ts: 1200, childRect: const Rect.fromLTWH(9, 0, 10, 10)));
+      expect(batches, hasLength(1), reason: 'no diff and no snapshot while the transition runs');
+      recorder.requestFullSnapshot();
+      recorder.onFrame(frame(ts: 1300, childRect: moved));
+      expect(batches, hasLength(2));
+      expect(types(batches[1]), [4, 2]);
+      expect(batches[1][0]['timestamp'], 1300);
+      expect(batches[1][1]['timestamp'], 1300);
+      recorder.onFrame(frame(ts: 1400, childRect: moved));
+      expect(batches, hasLength(2), reason: 'the hold is over and the screen is unchanged');
+    });
+
+    test('an unchanged frame after the settle still takes the snapshot', () {
+      recorder.onFrame(frame());
+      recorder.holdForTransition();
+      recorder.onFrame(frame(ts: 1100));
+      recorder.requestFullSnapshot();
+      recorder.onFrame(frame(ts: 1200));
+      expect(types(batches[1]), [4, 2]);
+    });
+
+    test('without a settle, frames inside the hold window emit nothing and the first one past it snapshots', () {
+      final held = SessionReplayRecorder(
+        onEvents: batches.add,
+        clock: () => now,
+        ids: ids,
+        attachPointerRoute: false,
+        maxTransitionHold: const Duration(seconds: 2),
+      )..start();
+      held.onFrame(frame());
+      held.holdForTransition();
+      held.onFrame(frame(ts: 2000, childRect: moved));
+      held.onFrame(frame(ts: 3000, childRect: moved));
+      held.onFrame(frame(ts: 3999, childRect: moved));
+      expect(batches, hasLength(1), reason: 'the window runs from the first held frame, at 2000');
+      held.onFrame(frame(ts: 4000, childRect: moved));
+      expect(batches, hasLength(2));
+      expect(types(batches[1]), [4, 2]);
+      expect(batches[1][0]['timestamp'], 4000);
+      expect(batches[1][1]['timestamp'], 4000);
+      held.onFrame(frame(ts: 5000, childRect: moved));
+      expect(batches, hasLength(2), reason: 'one snapshot ends the hold');
+    });
+
+    test('a hold before start or after stop has no effect', () {
+      final idle = SessionReplayRecorder(onEvents: batches.add, clock: () => now, attachPointerRoute: false);
+      idle.holdForTransition();
+      idle.start();
+      idle.onFrame(frame());
+      expect(batches, hasLength(1), reason: 'the first frame is not held');
+
+      recorder.stop();
+      recorder.holdForTransition();
+      recorder.start();
+      final before = batches.length;
+      recorder.onFrame(frame(ts: 2000));
+      expect(batches, hasLength(before + 1));
+      expect(types(batches.last), [4, 2]);
+    });
+
+    test('stop clears a hold, and the restart begins with a snapshot', () {
+      recorder.onFrame(frame());
+      recorder.holdForTransition();
+      recorder.onFrame(frame(ts: 1100));
+      recorder.stop();
+      recorder.start();
+      recorder.onFrame(frame(ts: 2000));
+      expect(batches, hasLength(2));
+      expect(types(batches[1]), [4, 2]);
+      recorder.onFrame(frame(ts: 2100, childRect: moved));
+      expect(types(batches[2]), [3], reason: 'no leftover hold swallows the frame');
+    });
+
+    test('a held frame does not move the periodic cadence', () {
+      recorder.onFrame(frame());
+      recorder.holdForTransition();
+      recorder.onFrame(frame(ts: 30000));
+      recorder.requestFullSnapshot();
+      recorder.onFrame(frame(ts: 31000));
+      expect(batches, hasLength(2));
+      recorder.onFrame(frame(ts: 60999));
+      expect(batches, hasLength(2));
+      recorder.onFrame(frame(ts: 61000));
+      expect(batches, hasLength(3), reason: '61000 is still the anchored boundary');
+      expect(types(batches[2]), [4, 2]);
+    });
+
+    test('a boundary frame that is held is caught up by the next frame', () {
+      recorder.onFrame(frame());
+      recorder.holdForTransition();
+      recorder.onFrame(frame(ts: 61000));
+      expect(batches, hasLength(1));
+      recorder.requestFullSnapshot();
+      recorder.onFrame(frame(ts: 61500));
+      expect(batches, hasLength(2));
+      recorder.onFrame(frame(ts: 62000));
+      expect(batches, hasLength(2), reason: 'the missed boundary produced no second snapshot');
+    });
+
+    test('a hold time that is not positive is rejected', () {
+      expect(() => SessionReplayRecorder(onEvents: (_) {}, maxTransitionHold: Duration.zero), throwsAssertionError);
+    });
+  });
+
   group('when the sink throws', () {
     late List<List<Map<String, dynamic>>> received;
     late int calls;

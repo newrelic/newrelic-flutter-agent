@@ -31,6 +31,12 @@ typedef ReplayEventSink = void Function(List<Map<String, dynamic>> events);
 /// the snapshot. The boundaries are anchored to the first frame and other snapshots don't move
 /// them. A long gap between frames yields one snapshot, not a burst.
 ///
+/// A route change is not snapshotted at once: mid-transition both screens are on stage. A
+/// navigator observer calls [holdForTransition] when the transition starts, and the recorder emits
+/// nothing, so the replay keeps showing the last screen, until [requestFullSnapshot] arrives once
+/// the transition has settled. If that never happens, the first frame at least [maxTransitionHold]
+/// after the first held one ends the hold and takes the snapshot anyway.
+///
 /// If handling a frame fails (encoding, diffing or the sink), the next frame is a full snapshot
 /// so the player never receives a mutation without a base to apply it to.
 class SessionReplayRecorder {
@@ -38,9 +44,11 @@ class SessionReplayRecorder {
     required ReplayEventSink onEvents,
     int Function()? clock,
     this.snapshotInterval = const Duration(seconds: 60),
+    this.maxTransitionHold = const Duration(seconds: 2),
     this.attachPointerRoute = true,
     NodeIdAllocator? ids,
   })  : assert(snapshotInterval > Duration.zero),
+        assert(maxTransitionHold > Duration.zero),
         _onEvents = onEvents,
         _clock = clock ?? _systemClock,
         _ids = ids ?? NodeIdAllocator() {
@@ -56,6 +64,11 @@ class SessionReplayRecorder {
   /// frame. Must be positive.
   final Duration snapshotInterval;
 
+  /// The longest a [holdForTransition] lasts, measured in frame timestamps from the first frame
+  /// that was held. It is the fail-safe for a settle that never arrives, such as a route whose
+  /// animation was disposed. Must be positive.
+  final Duration maxTransitionHold;
+
   /// Whether [start] listens to every pointer event through the gesture binding. Tests that
   /// call [handlePointer] directly turn it off.
   final bool attachPointerRoute;
@@ -67,6 +80,10 @@ class SessionReplayRecorder {
 
   bool _running = false;
   bool _snapshotRequested = false;
+  bool _holding = false;
+
+  /// The timestamp of the first frame skipped by the current hold, once there is one.
+  int? _holdStartedAt;
   RTree? _previous;
 
   /// Each node's style as written in the last full snapshot's style sheet, which keeps a rule per
@@ -97,6 +114,8 @@ class SessionReplayRecorder {
     _running = false;
     if (attachPointerRoute) GestureBinding.instance.pointerRouter.removeGlobalRoute(handlePointer);
     _snapshotRequested = false;
+    _holding = false;
+    _holdStartedAt = null;
     _nextPeriodicAt = null;
     _previous = null;
     _sheetStyles = const <int, Map<String, String>>{};
@@ -106,13 +125,24 @@ class SessionReplayRecorder {
     _touch.frame = null;
   }
 
-  /// Takes a full snapshot at the next frame. A navigator observer calls this on a route change.
+  /// Emits nothing from the next frame on, until [requestFullSnapshot] or [maxTransitionHold]
+  /// ends the hold. A navigator observer calls this when a route transition starts.
+  void holdForTransition() {
+    if (_running) _holding = true;
+  }
+
+  /// Takes a full snapshot at the next frame, and ends any [holdForTransition]. A navigator
+  /// observer calls this once a route change has settled.
   void requestFullSnapshot() {
-    if (_running) _snapshotRequested = true;
+    if (!_running) return;
+    _snapshotRequested = true;
+    _holding = false;
+    _holdStartedAt = null;
   }
 
   void onFrame(CaptureFrame frame) {
     if (!_running) return;
+    if (_holding && _skipHeldFrame(frame.timestampMs)) return;
     try {
       _process(frame);
     } catch (error, stackTrace) {
@@ -120,6 +150,18 @@ class SessionReplayRecorder {
       // The player may or may not have this frame, so the next one starts again from a snapshot.
       _previous = null;
     }
+  }
+
+  /// Whether [timestamp]'s frame is skipped by the hold. A frame past the hold window ends the
+  /// hold and takes the snapshot instead. A skipped frame changes nothing else, so the periodic
+  /// cadence carries on from the frames that are processed.
+  bool _skipHeldFrame(int timestamp) {
+    final startedAt = _holdStartedAt ??= timestamp;
+    if (timestamp - startedAt < maxTransitionHold.inMilliseconds) return true;
+    _holding = false;
+    _holdStartedAt = null;
+    _snapshotRequested = true;
+    return false;
   }
 
   void handlePointer(PointerEvent event) {

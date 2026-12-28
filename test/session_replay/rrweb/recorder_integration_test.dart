@@ -56,4 +56,43 @@ void main() {
       recorder.stop();
     }
   });
+
+  testWidgets('a route snapshot waits for the transition and holds only the new screen', (tester) async {
+    final batches = <List<Map<String, dynamic>>>[];
+    final recorder = SessionReplayRecorder(onEvents: batches.add);
+    final navigatorKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: navigatorKey,
+      navigatorObservers: [
+        ReplayNavigatorObserver(recorder.requestFullSnapshot, onTransitionStart: recorder.holdForTransition),
+      ],
+      home: Scaffold(body: Center(child: ElevatedButton(onPressed: () {}, child: const Text('Go')))),
+    ));
+    final walker = unmaskedWalker();
+
+    recorder.start();
+    try {
+      recorder.onFrame(walker.capture()!);
+      expect(batches, hasLength(1));
+      expect(jsonEncode(batches.single), contains('Go'));
+
+      navigatorKey.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('Next'))));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      recorder.onFrame(walker.capture()!);
+      expect(batches, hasLength(1), reason: 'nothing is emitted while both screens are on stage');
+
+      await tester.pumpAndSettle();
+      recorder.onFrame(walker.capture()!);
+      expect(batches, hasLength(2));
+      final events = batches.last;
+      expect(events.map((e) => e['type']), [4, 2]);
+      expect(events[0]['timestamp'], events[1]['timestamp']);
+      final snapshot = jsonEncode(events[1]);
+      expect(snapshot, contains('Next'));
+      expect(snapshot, isNot(contains('Go')), reason: 'the snapshot holds the new screen alone');
+    } finally {
+      recorder.stop();
+    }
+  });
 }
