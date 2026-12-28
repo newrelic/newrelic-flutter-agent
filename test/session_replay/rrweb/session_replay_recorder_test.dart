@@ -247,6 +247,33 @@ void main() {
     });
   });
 
+  test('a node that is added again resets properties the snapshot style sheet set on it', () {
+    final first = newRenderObject();
+    final second = newRenderObject();
+    CaptureFrame swapFrame(int ts, {required bool firstIsDimmed, required bool swapped}) {
+      final dimmed = fakeNode(
+        renderObject: first,
+        style: firstIsDimmed ? const CaptureStyle(opacity: 0.5) : CaptureStyle.none,
+      );
+      final plain = fakeNode(renderObject: second);
+      return fakeFrame(
+        fakeNode(renderObject: objects.root, rect: const Rect.fromLTWH(0, 0, 100, 200), children: [
+          if (swapped) ...[plain, dimmed] else ...[dimmed, plain],
+        ]),
+        timestampMs: ts,
+      );
+    }
+
+    recorder.onFrame(swapFrame(1000, firstIsDimmed: true, swapped: false));
+    recorder.onFrame(swapFrame(2000, firstIsDimmed: false, swapped: true));
+    final mutation = batches[1].single['data'] as Map<String, dynamic>;
+    final adds = (mutation['adds'] as List).cast<Map<String, dynamic>>();
+    expect(adds, hasLength(1));
+    expect((adds.single['node'] as Map)['id'], ids.idFor(first));
+    final style = ((adds.single['node'] as Map)['attributes'] as Map)['style'] as String;
+    expect(style, contains('opacity: initial;'));
+  });
+
   test('touches are recorded against the last frame, with the node id of what was touched', () {
     recorder.handlePointer(PointerDownEvent(pointer: 1, position: const Offset(5, 5)));
     expect(batches, isEmpty, reason: 'no frame yet, so the touch is dropped');

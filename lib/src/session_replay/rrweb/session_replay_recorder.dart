@@ -65,6 +65,10 @@ class SessionReplayRecorder {
   bool _snapshotRequested = false;
   RTree? _previous;
 
+  /// Each node's style as written in the last full snapshot's style sheet, which keeps a rule per
+  /// element until the next snapshot.
+  Map<int, Map<String, String>> _sheetStyles = const <int, Map<String, String>>{};
+
   /// The frame timestamp at or after which the next periodic snapshot is due.
   int? _nextPeriodicAt;
 
@@ -91,6 +95,7 @@ class SessionReplayRecorder {
     _snapshotRequested = false;
     _nextPeriodicAt = null;
     _previous = null;
+    _sheetStyles = const <int, Map<String, String>>{};
     _snapshotSize = null;
     _pendingSize = null;
     _touch.reset();
@@ -137,8 +142,9 @@ class SessionReplayRecorder {
       _snapshotRequested = false;
       _snapshotSize = frame.viewportSize;
       _pendingSize = null;
+      _sheetStyles = <int, Map<String, String>>{for (final entry in tree.nodes.entries) entry.key: entry.value.style};
     } else {
-      final mutation = _differ.diff(previous, tree);
+      final mutation = _differ.diff(previous, tree, sheetStyles: _sheetStyles);
       if (mutation != null) events.add(_encoder.incremental(mutation, frame.timestampMs));
     }
     _previous = tree;

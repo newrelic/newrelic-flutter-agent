@@ -14,10 +14,19 @@ class FrameDiffer {
   const FrameDiffer();
 
   /// The mutation that takes the player from [prev] to [next], or null if they're the same.
-  Map<String, dynamic>? diff(RTree prev, RTree next) {
+  ///
+  /// [sheetStyles] is each node's style as of the last full snapshot. The snapshot's style sheet
+  /// keeps a rule per element id until the next snapshot, so an element added again under the same
+  /// id would pick up any property its rule sets that the new inline style doesn't; adds reset
+  /// those to `initial`.
+  Map<String, dynamic>? diff(
+    RTree prev,
+    RTree next, {
+    Map<int, Map<String, String>> sheetStyles = const <int, Map<String, String>>{},
+  }) {
     final readd = _nodesToReadd(prev, next);
     final removes = _removes(prev, next, readd);
-    final adds = _adds(next, readd);
+    final adds = _adds(next, readd, sheetStyles);
     final texts = <Map<String, dynamic>>[];
     final attributes = <Map<String, dynamic>>[];
     for (final entry in next.nodes.entries) {
@@ -134,7 +143,7 @@ class FrameDiffer {
 
   /// Parent first, siblings right to left: when a node is added, the sibling it goes before
   /// either survived or was added a moment ago.
-  List<Map<String, dynamic>> _adds(RTree next, Set<int> readd) {
+  List<Map<String, dynamic>> _adds(RTree next, Set<int> readd, Map<int, Map<String, String>> sheetStyles) {
     final adds = <Map<String, dynamic>>[];
     void visit(int id) {
       final node = next.nodes[id]!;
@@ -142,7 +151,9 @@ class FrameDiffer {
         adds.add(<String, dynamic>{
           'parentId': node.parentId,
           'nextId': _nextSibling(next, node),
-          'node': elementNodeJson(node, inlineStyle: cssText(node.style), childNodes: <Map<String, dynamic>>[]),
+          'node': elementNodeJson(node,
+              inlineStyle: cssText(_withSheetResets(node.style, sheetStyles[id])),
+              childNodes: <Map<String, dynamic>>[]),
         });
         final text = node.text;
         if (text != null) {
@@ -160,6 +171,16 @@ class FrameDiffer {
 
     visit(next.rootId);
     return adds;
+  }
+
+  /// [style] plus `initial` for each property the node's style sheet rule sets and [style] doesn't.
+  Map<String, String> _withSheetResets(Map<String, String> style, Map<String, String>? sheet) {
+    if (sheet == null) return style;
+    final padded = <String, String>{...style};
+    for (final key in sheet.keys) {
+      if (!style.containsKey(key)) padded[key] = 'initial';
+    }
+    return padded;
   }
 
   int? _nextSibling(RTree next, RNode node) {

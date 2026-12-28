@@ -207,4 +207,68 @@ void main() {
     ]);
     expect(_addedIds(diff), [11]);
   });
+
+  group('sheet styles', () {
+    Map<int, Map<String, String>> sheetOf(RTree tree) => {for (final e in tree.nodes.entries) e.key: e.value.style};
+
+    test('a re-added node resets properties its style sheet rule sets and its new style lacks', () {
+      final prev = treeOf([
+        root(),
+        node(11, 10, style: {'left': '0px', 'opacity': '0.5'}),
+        node(12, 10),
+      ]);
+      final next = treeOf([
+        root(),
+        node(12, 10),
+        node(11, 10, style: {'left': '0px'}),
+      ]);
+      final diff = _differ.diff(prev, next, sheetStyles: sheetOf(prev))!;
+      final add = _list(diff, 'adds').single;
+      expect(add['node']['id'], 11);
+      expect(add['node']['attributes']['style'], 'left: 0px; opacity: initial;');
+    });
+
+    test('a node that is new to the previous frame is padded when the sheet still has a rule for it', () {
+      final prev = treeOf([root()]);
+      final next = treeOf([
+        root(),
+        node(11, 10, style: {'left': '0px'})
+      ]);
+      final diff = _differ.diff(
+        prev,
+        next,
+        sheetStyles: {
+          11: {'left': '3px', 'opacity': '0.5', 'overflow': 'hidden'},
+        },
+      )!;
+      expect(
+        _list(diff, 'adds').single['node']['attributes']['style'],
+        'left: 0px; opacity: initial; overflow: initial;',
+      );
+    });
+
+    test('a node with no rule in the sheet gets no resets', () {
+      final prev = treeOf([root()]);
+      final next = treeOf([
+        root(),
+        node(11, 10, style: {'left': '0px'})
+      ]);
+      final diff = _differ.diff(prev, next, sheetStyles: {
+        12: {'left': '0px', 'opacity': '0.5'},
+      })!;
+      expect(_list(diff, 'adds').single['node']['attributes']['style'], 'left: 0px;');
+    });
+
+    test('a property already in the new style is not padded', () {
+      final prev = treeOf([root()]);
+      final next = treeOf([
+        root(),
+        node(11, 10, style: {'left': '0px', 'opacity': '0.2'})
+      ]);
+      final diff = _differ.diff(prev, next, sheetStyles: {
+        11: {'left': '3px', 'opacity': '0.5'},
+      })!;
+      expect(_list(diff, 'adds').single['node']['attributes']['style'], 'left: 0px; opacity: 0.2;');
+    });
+  });
 }
