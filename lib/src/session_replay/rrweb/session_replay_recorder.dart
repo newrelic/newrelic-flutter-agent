@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/gestures.dart';
@@ -20,25 +19,29 @@ import 'touch_encoder.dart';
 /// Receives events in play order. Never called with an empty list.
 typedef ReplayEventSink = void Function(List<Map<String, dynamic>> events);
 
-typedef PeriodicTimerFactory = Timer Function(Duration interval, void Function(Timer timer) callback);
-
 /// Turns captured frames, route changes and pointer events into rrweb events.
 ///
 /// A frame becomes a Meta + FullSnapshot on the first frame, after [requestFullSnapshot] (a
-/// route change), once a new viewport size has held for two frames, and after every
-/// [snapshotInterval] whether or not anything changed. Any other frame becomes one mutation,
-/// or nothing if it looks the same. The interval is a fixed clock: other snapshots don't reset it.
+/// route change), once a new viewport size has held for two frames, and every [snapshotInterval]
+/// whether or not anything changed. Any other frame becomes one mutation, or nothing if it looks
+/// the same.
+///
+/// The interval is driven by frame timestamps, not a timer of its own: frames arrive from the
+/// capture scheduler about once a second, and the first frame after each interval boundary takes
+/// the snapshot. The boundaries are anchored to the first frame and other snapshots don't move
+/// them. A long gap between frames yields one snapshot, not a burst.
+///
+/// If handling a frame fails (encoding, diffing or the sink), the next frame is a full snapshot
+/// so the player never receives a mutation without a base to apply it to.
 class SessionReplayRecorder {
   SessionReplayRecorder({
     required ReplayEventSink onEvents,
     int Function()? clock,
-    PeriodicTimerFactory? timerFactory,
     this.snapshotInterval = const Duration(seconds: 60),
     this.attachPointerRoute = true,
     NodeIdAllocator? ids,
   })  : _onEvents = onEvents,
         _clock = clock ?? _systemClock,
-        _timerFactory = timerFactory ?? Timer.periodic,
         _ids = ids ?? NodeIdAllocator() {
     _builder = RNodeBuilder(_ids);
     _touch = TouchEncoder(ids: _ids, clock: _clock);
@@ -46,7 +49,6 @@ class SessionReplayRecorder {
 
   final ReplayEventSink _onEvents;
   final int Function() _clock;
-  final PeriodicTimerFactory _timerFactory;
   final NodeIdAllocator _ids;
   final Duration snapshotInterval;
 
@@ -59,11 +61,12 @@ class SessionReplayRecorder {
   final RRWebEncoder _encoder = RRWebEncoder();
   final FrameDiffer _differ = const FrameDiffer();
 
-  Timer? _timer;
   bool _running = false;
   bool _snapshotRequested = false;
-  bool _periodicDue = false;
   RTree? _previous;
+
+  /// The frame timestamp at or after which the next periodic snapshot is due.
+  int? _nextPeriodicAt;
 
   /// The viewport size of the last snapshot, and a different size seen since.
   Size? _snapshotSize;
@@ -76,20 +79,17 @@ class SessionReplayRecorder {
 
   void start() {
     if (_running) return;
-    _running = true;
-    _timer = _timerFactory(snapshotInterval, (_) => _periodicDue = true);
     if (attachPointerRoute) GestureBinding.instance.pointerRouter.addGlobalRoute(handlePointer);
+    _running = true;
   }
 
   /// Stops recording and forgets the frame. A later [start] begins with a full snapshot.
   void stop() {
     if (!_running) return;
     _running = false;
-    _timer?.cancel();
-    _timer = null;
     if (attachPointerRoute) GestureBinding.instance.pointerRouter.removeGlobalRoute(handlePointer);
     _snapshotRequested = false;
-    _periodicDue = false;
+    _nextPeriodicAt = null;
     _previous = null;
     _snapshotSize = null;
     _pendingSize = null;
@@ -108,6 +108,8 @@ class SessionReplayRecorder {
       _process(frame);
     } catch (error, stackTrace) {
       logCaptureErrorOnce('Session replay could not encode a frame', error, stackTrace);
+      // The player may or may not have this frame, so the next one starts again from a snapshot.
+      _previous = null;
     }
   }
 
@@ -121,18 +123,18 @@ class SessionReplayRecorder {
   }
 
   void _process(CaptureFrame frame) {
+    final periodicDue = _periodicSnapshotDue(frame.timestampMs);
     final tree = _builder.build(frame);
     // Moves buffered since the last frame happened before it.
     final events = <Map<String, dynamic>>[..._touch.flush()];
     _touch.frame = frame;
     final previous = _previous;
     final sizeHeld = _sizeHeld(frame.viewportSize);
-    final full = previous == null || _snapshotRequested || _periodicDue || sizeHeld;
+    final full = previous == null || _snapshotRequested || periodicDue || sizeHeld;
     if (previous == null || full) {
       events.add(_encoder.meta(frame.viewportSize, frame.timestampMs));
       events.add(_encoder.fullSnapshot(tree, frame.timestampMs));
       _snapshotRequested = false;
-      _periodicDue = false;
       _snapshotSize = frame.viewportSize;
       _pendingSize = null;
     } else {
@@ -141,6 +143,21 @@ class SessionReplayRecorder {
     }
     _previous = tree;
     _emit(events);
+  }
+
+  /// Whether a periodic snapshot is due at [timestamp]. Runs on every frame so the cadence keeps
+  /// advancing when another trigger takes the snapshot. The first frame anchors the cadence, and a
+  /// late frame moves the next boundary to the first anchored one after it.
+  bool _periodicSnapshotDue(int timestamp) {
+    final intervalMs = snapshotInterval.inMilliseconds;
+    final next = _nextPeriodicAt;
+    if (next == null) {
+      _nextPeriodicAt = timestamp + intervalMs;
+      return false;
+    }
+    if (timestamp < next) return false;
+    _nextPeriodicAt = next + ((timestamp - next) ~/ intervalMs + 1) * intervalMs;
+    return true;
   }
 
   /// Whether [size] differs from the last snapshot's and was already seen on the frame before.

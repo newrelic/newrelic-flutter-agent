@@ -3,8 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import 'dart:async';
-
 import 'package:flutter/gestures.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,38 +12,17 @@ import 'package:newrelic_mobile/src/session_replay/rrweb/session_replay_recorder
 
 import 'rrweb_test_utils.dart';
 
-class _FakeTimer implements Timer {
-  _FakeTimer(this._callback);
-
-  final void Function(Timer timer) _callback;
-  bool cancelled = false;
-
-  void fire() => _callback(this);
-
-  @override
-  void cancel() => cancelled = true;
-
-  @override
-  bool get isActive => !cancelled;
-
-  @override
-  int get tick => 0;
-}
-
 void main() {
   late NodeIdAllocator ids;
   late List<List<Map<String, dynamic>>> batches;
-  late _FakeTimer? timer;
-  late Duration? timerInterval;
   late int now;
   late SessionReplayRecorder recorder;
+  late int failOnCall;
   late RenderObjectPair objects;
 
   setUp(() {
     ids = NodeIdAllocator();
     batches = <List<Map<String, dynamic>>>[];
-    timer = null;
-    timerInterval = null;
     now = 1000;
     objects = RenderObjectPair();
     recorder = SessionReplayRecorder(
@@ -53,10 +30,6 @@ void main() {
       clock: () => now,
       ids: ids,
       attachPointerRoute: false,
-      timerFactory: (interval, callback) {
-        timerInterval = interval;
-        return timer = _FakeTimer(callback);
-      },
     )..start();
   });
 
@@ -116,27 +89,58 @@ void main() {
     expect(types(batches[1]), [4, 2]);
   });
 
-  test('the periodic timer runs every 60 seconds and forces a snapshot even if nothing changed', () {
-    expect(timerInterval, const Duration(seconds: 60));
+  test('a snapshot is taken at each 60 second boundary after the first frame, even if nothing changed', () {
     recorder.onFrame(frame());
-    timer!.fire();
+    expect(batches, hasLength(1));
+    recorder.onFrame(frame(ts: 30000));
+    recorder.onFrame(frame(ts: 60999));
+    expect(batches, hasLength(1));
     recorder.onFrame(frame(ts: 61000));
-    recorder.onFrame(frame(ts: 62000));
     expect(batches, hasLength(2));
     expect(types(batches[1]), [4, 2]);
-    timer!.fire();
+    expect(batches[1][0]['timestamp'], 61000);
+    expect(batches[1][1]['timestamp'], 61000);
+    recorder.onFrame(frame(ts: 62000));
+    expect(batches, hasLength(2));
     recorder.onFrame(frame(ts: 121000));
     expect(batches, hasLength(3));
+    expect(types(batches[2]), [4, 2]);
+    expect(batches[2][0]['timestamp'], batches[2][1]['timestamp']);
   });
 
-  test('a route snapshot does not postpone the next periodic one', () {
+  test('a route snapshot does not move the periodic cadence', () {
     recorder.onFrame(frame());
     recorder.requestFullSnapshot();
     recorder.onFrame(frame(ts: 30000));
-    timer!.fire();
-    recorder.onFrame(frame(ts: 60000));
-    expect(batches, hasLength(3));
+    expect(batches, hasLength(2));
+    recorder.onFrame(frame(ts: 61000));
+    expect(batches, hasLength(3), reason: '61000 is the anchored boundary, not 90000');
     expect(types(batches[2]), [4, 2]);
+  });
+
+  test('a long gap between frames catches up with one snapshot, not a burst', () {
+    recorder.onFrame(frame());
+    recorder.onFrame(frame(ts: 200000));
+    expect(batches, hasLength(2));
+    expect(types(batches[1]), [4, 2]);
+    recorder.onFrame(frame(ts: 201000));
+    expect(batches, hasLength(2));
+  });
+
+  test('the snapshot interval is configurable', () {
+    final fast = SessionReplayRecorder(
+      onEvents: batches.add,
+      clock: () => now,
+      ids: ids,
+      attachPointerRoute: false,
+      snapshotInterval: const Duration(seconds: 10),
+    )..start();
+    fast.onFrame(frame());
+    fast.onFrame(frame(ts: 10999));
+    expect(batches, hasLength(1));
+    fast.onFrame(frame(ts: 11000));
+    expect(batches, hasLength(2));
+    expect(types(batches[1]), [4, 2]);
   });
 
   test('a new size takes a snapshot only once it has held for a second frame', () {
@@ -164,16 +168,83 @@ void main() {
     expect(batches[1].single['timestamp'], 5000);
   });
 
-  test('a stopped recorder emits nothing and cancels its timer; a restart begins with a snapshot', () {
+  test('a stopped recorder emits nothing; a restart begins with a snapshot', () {
     recorder.onFrame(frame());
-    final firstTimer = timer!;
     recorder.stop();
-    expect(firstTimer.cancelled, isTrue);
     recorder.onFrame(frame(ts: 2000));
     expect(batches, hasLength(1));
     recorder.start();
     recorder.onFrame(frame(ts: 3000));
     expect(types(batches[1]), [4, 2]);
+  });
+
+  test('a restart anchors the periodic cadence to its first frame', () {
+    recorder.onFrame(frame());
+    recorder.stop();
+    recorder.start();
+    recorder.onFrame(frame(ts: 50000));
+    expect(batches, hasLength(2));
+    recorder.onFrame(frame(ts: 61000));
+    expect(batches, hasLength(2), reason: 'the old anchor of 61000 was forgotten');
+    recorder.onFrame(frame(ts: 110000));
+    expect(batches, hasLength(3));
+  });
+
+  test('start and stop are idempotent', () {
+    recorder.start();
+    recorder.onFrame(frame());
+    expect(batches, hasLength(1));
+    recorder.stop();
+    recorder.stop();
+    expect(recorder.isRunning, isFalse);
+    recorder.onFrame(frame(ts: 2000));
+    expect(batches, hasLength(1));
+    recorder.start();
+    recorder.start();
+    expect(recorder.isRunning, isTrue);
+    recorder.onFrame(frame(ts: 3000));
+    expect(types(batches[1]), [4, 2]);
+  });
+
+  group('when the sink throws', () {
+    late List<List<Map<String, dynamic>>> received;
+    late int calls;
+    late SessionReplayRecorder flaky;
+
+    setUp(() {
+      received = <List<Map<String, dynamic>>>[];
+      calls = 0;
+      flaky = SessionReplayRecorder(
+        onEvents: (events) {
+          calls++;
+          if (calls == failOnCall) throw StateError('sink failed');
+          received.add(events);
+        },
+        clock: () => now,
+        ids: ids,
+        attachPointerRoute: false,
+      )..start();
+    });
+
+    test('a failed first frame is followed by a full snapshot even if nothing changed', () {
+      failOnCall = 1;
+      flaky.onFrame(frame());
+      expect(received, isEmpty);
+      flaky.onFrame(frame(ts: 2000));
+      expect(received, hasLength(1));
+      expect(types(received.single), [4, 2]);
+      expect(received.single[0]['timestamp'], received.single[1]['timestamp']);
+    });
+
+    test('a failed diff is followed by a full snapshot, not another diff', () {
+      failOnCall = 2;
+      flaky.onFrame(frame());
+      flaky.onFrame(frame(ts: 2000, childRect: const Rect.fromLTWH(5, 0, 10, 10)));
+      flaky.onFrame(frame(ts: 3000, childRect: const Rect.fromLTWH(5, 0, 10, 10)));
+      expect(received, hasLength(2));
+      expect(types(received[0]), [4, 2]);
+      expect(types(received[1]), [4, 2]);
+    });
   });
 
   test('touches are recorded against the last frame, with the node id of what was touched', () {
