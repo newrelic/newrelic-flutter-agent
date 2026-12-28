@@ -143,6 +143,10 @@ void main() {
     expect(types(batches[1]), [4, 2]);
   });
 
+  test('a snapshot interval that is not positive is rejected', () {
+    expect(() => SessionReplayRecorder(onEvents: (_) {}, snapshotInterval: Duration.zero), throwsAssertionError);
+  });
+
   test('a new size takes a snapshot only once it has held for a second frame', () {
     recorder.onFrame(frame());
     const rotated = Size(200, 100);

@@ -28,6 +28,7 @@ void main() {
             kind: CaptureKind.text,
             rect: const Rect.fromLTWH(10, 20, 50, 20),
             text: const CaptureText(text: 'Hi', textAlign: TextAlign.start, style: CaptureTextStyle(fontSize: 14)),
+            children: [fakeNode(rect: const Rect.fromLTWH(10, 20, 5, 5))],
           ),
         ],
       ),
@@ -87,8 +88,11 @@ void main() {
     expect(root['id'], 7);
     final textElement = (root['childNodes'] as List).single as Map<String, dynamic>;
     expect(textElement['attributes'], {'id': 'text-8'});
-    final textNode = (textElement['childNodes'] as List).single as Map<String, dynamic>;
-    expect(textNode, {'type': 3, 'textContent': 'Hi', 'isStyle': false, 'id': 9});
+    final textChildren = (textElement['childNodes'] as List).cast<Map<String, dynamic>>();
+    expect(textChildren, hasLength(2));
+    expect(textChildren[0], {'type': 3, 'textContent': 'Hi', 'isStyle': false, 'id': 9});
+    expect(textChildren[1]['type'], 2);
+    expect(textChildren[1]['attributes'], {'id': 'box-10'});
   });
 
   test('wraps a mutation as an incremental snapshot', () {

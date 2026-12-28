@@ -40,7 +40,8 @@ class SessionReplayRecorder {
     this.snapshotInterval = const Duration(seconds: 60),
     this.attachPointerRoute = true,
     NodeIdAllocator? ids,
-  })  : _onEvents = onEvents,
+  })  : assert(snapshotInterval > Duration.zero),
+        _onEvents = onEvents,
         _clock = clock ?? _systemClock,
         _ids = ids ?? NodeIdAllocator() {
     _builder = RNodeBuilder(_ids);
@@ -50,6 +51,9 @@ class SessionReplayRecorder {
   final ReplayEventSink _onEvents;
   final int Function() _clock;
   final NodeIdAllocator _ids;
+
+  /// The time between periodic snapshots, measured in frame timestamps and anchored at the first
+  /// frame. Must be positive.
   final Duration snapshotInterval;
 
   /// Whether [start] listens to every pointer event through the gesture binding. Tests that

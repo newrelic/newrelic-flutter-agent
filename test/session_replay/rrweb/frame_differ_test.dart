@@ -208,6 +208,62 @@ void main() {
     expect(_addedIds(diff), [11]);
   });
 
+  test('a replaced root is removed from the body and the new one added to it', () {
+    final diff =
+        _differ.diff(treeOf([root(), node(11, 10)]), treeOf([node(20, NodeIdAllocator.bodyId), node(21, 20)]))!;
+    expect(diff['removes'], [
+      {'parentId': NodeIdAllocator.bodyId, 'id': 10},
+    ]);
+    final adds = _list(diff, 'adds');
+    expect(_addedIds(diff), [20, 21]);
+    expect(adds[0]['parentId'], NodeIdAllocator.bodyId);
+    expect(adds[0]['nextId'], isNull);
+    expect(adds[1]['parentId'], 20);
+  });
+
+  test('a child that leaves a re-added parent for a surviving one is added under it after the parent', () {
+    final prev = treeOf([root(), node(11, 10), node(12, 11), node(13, 10)]);
+    final next = treeOf([root(), node(13, 10), node(12, 13), node(11, 10, text: 'x')]);
+    final diff = _differ.diff(prev, next)!;
+    expect(diff['removes'], [
+      {'parentId': 10, 'id': 11},
+    ]);
+    expect(_addedIds(diff), [11, 1011, 12]);
+    final adds = _list(diff, 'adds');
+    expect(adds[0]['parentId'], 10);
+    expect(adds[0]['nextId'], isNull);
+    expect(adds[2]['parentId'], 13);
+    expect(adds[2]['nextId'], isNull);
+  });
+
+  test('a node added before a re-added sibling points at it, and that sibling is added earlier', () {
+    final prev = treeOf([root(), node(11, 10), node(12, 10), node(13, 10)]);
+    final next = treeOf([root(), node(11, 10, text: 'a'), node(12, 10, text: 'b'), node(13, 10)]);
+    final diff = _differ.diff(prev, next)!;
+    expect(_addedIds(diff), [12, 1012, 11, 1011]);
+    final adds = _list(diff, 'adds');
+    expect(adds[0]['nextId'], 13);
+    expect(adds[2]['nextId'], 12);
+    expect(diff['removes'], [
+      {'parentId': 10, 'id': 11},
+      {'parentId': 10, 'id': 12},
+    ]);
+  });
+
+  test('a reordered sibling is added again with its descendants after it', () {
+    final prev = treeOf([root(), node(11, 10), node(14, 11), node(12, 10), node(15, 12)]);
+    final next = treeOf([root(), node(12, 10), node(15, 12), node(11, 10), node(14, 11)]);
+    final diff = _differ.diff(prev, next)!;
+    expect(diff['removes'], [
+      {'parentId': 10, 'id': 11},
+    ]);
+    expect(_addedIds(diff), [11, 14]);
+    final adds = _list(diff, 'adds');
+    expect(adds[0]['parentId'], 10);
+    expect(adds[0]['nextId'], isNull);
+    expect(adds[1]['parentId'], 11);
+  });
+
   group('sheet styles', () {
     Map<int, Map<String, String>> sheetOf(RTree tree) => {for (final e in tree.nodes.entries) e.key: e.value.style};
 
