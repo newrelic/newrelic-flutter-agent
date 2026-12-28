@@ -8,6 +8,7 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:newrelic_mobile/src/session_replay/capture/capture_frame.dart';
 import 'package:newrelic_mobile/src/session_replay/rrweb/node_id_allocator.dart';
+import 'package:newrelic_mobile/src/session_replay/rrweb/replay_route_signals.dart';
 import 'package:newrelic_mobile/src/session_replay/rrweb/session_replay_recorder.dart';
 
 import 'rrweb_test_utils.dart';
@@ -32,6 +33,9 @@ void main() {
       attachPointerRoute: false,
     )..start();
   });
+
+  // The route signals are static, so a recorder left running would keep listening.
+  tearDown(() => recorder.stop());
 
   CaptureFrame frame({
     int ts = 1000,
@@ -208,6 +212,44 @@ void main() {
     expect(recorder.isRunning, isTrue);
     recorder.onFrame(frame(ts: 3000));
     expect(types(batches[1]), [4, 2]);
+  });
+
+  group('route signals', () {
+    test('start() attaches: a transition holds the frames and the settle takes a snapshot', () {
+      recorder.onFrame(frame());
+      ReplayRouteSignals.transitionStart();
+      recorder.onFrame(frame(ts: 1100, childRect: const Rect.fromLTWH(5, 0, 10, 10)));
+      expect(batches, hasLength(1), reason: 'held');
+      ReplayRouteSignals.routeSettled();
+      recorder.onFrame(frame(ts: 1200));
+      expect(batches, hasLength(2));
+      expect(types(batches[1]), [4, 2]);
+    });
+
+    test('stop() detaches: a signal after it is ignored, and a hold from before it is not carried over', () {
+      recorder.onFrame(frame());
+      ReplayRouteSignals.transitionStart();
+      recorder.stop();
+      ReplayRouteSignals.routeSettled();
+      recorder.start();
+      recorder.onFrame(frame(ts: 1100));
+      recorder.onFrame(frame(ts: 1200, childRect: const Rect.fromLTWH(5, 0, 10, 10)));
+      expect(batches.length, 3, reason: 'snapshot, then a mutation: nothing is held');
+    });
+
+    test('stop() does not detach a recorder that attached later', () {
+      final later = SessionReplayRecorder(
+        onEvents: batches.add,
+        clock: () => now,
+        attachPointerRoute: false,
+      )..start();
+      addTearDown(later.stop);
+      recorder.stop();
+      later.onFrame(frame());
+      ReplayRouteSignals.transitionStart();
+      later.onFrame(frame(ts: 1100, childRect: const Rect.fromLTWH(5, 0, 10, 10)));
+      expect(batches, hasLength(1), reason: 'the later recorder is still attached and holds');
+    });
   });
 
   group('holding for a route transition', () {

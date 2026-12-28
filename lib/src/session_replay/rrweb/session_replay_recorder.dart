@@ -11,6 +11,7 @@ import '../capture/capture_frame.dart';
 import '../capture/capture_log.dart';
 import 'frame_differ.dart';
 import 'node_id_allocator.dart';
+import 'replay_route_signals.dart';
 import 'rnode.dart';
 import 'rnode_builder.dart';
 import 'rrweb_encoder.dart';
@@ -30,6 +31,9 @@ typedef ReplayEventSink = void Function(List<Map<String, dynamic>> events);
 /// capture scheduler about once a second, and the first frame after each interval boundary takes
 /// the snapshot. The boundaries are anchored to the first frame and other snapshots don't move
 /// them. A long gap between frames yields one snapshot, not a burst.
+///
+/// While running, the recorder listens to [ReplayRouteSignals], which `NewRelicNavigationObserver`
+/// feeds, so an app that already uses that observer needs no other setup.
 ///
 /// A route change is not snapshotted at once: mid-transition both screens are on stage. A
 /// navigator observer calls [holdForTransition] when the transition starts, and the recorder emits
@@ -106,12 +110,15 @@ class SessionReplayRecorder {
     if (_running) return;
     if (attachPointerRoute) GestureBinding.instance.pointerRouter.addGlobalRoute(handlePointer);
     _running = true;
+    // The app's NewRelicNavigationObserver reports route changes through this hub.
+    ReplayRouteSignals.attach(this, onTransitionStart: holdForTransition, onSettled: requestFullSnapshot);
   }
 
   /// Stops recording and forgets the frame. A later [start] begins with a full snapshot.
   void stop() {
     if (!_running) return;
     _running = false;
+    ReplayRouteSignals.detach(this);
     if (attachPointerRoute) GestureBinding.instance.pointerRouter.removeGlobalRoute(handlePointer);
     _snapshotRequested = false;
     _holding = false;
