@@ -5,6 +5,9 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:newrelic_mobile/src/session_replay/capture/capture_frame.dart';
+import 'package:newrelic_mobile/src/session_replay/capture/render_tree_walker.dart';
+import 'package:newrelic_mobile/src/session_replay/masking/masking_config.dart';
+import 'package:newrelic_mobile/src/session_replay/masking/masking_engine.dart';
 
 /// Every node under [root], [root] first, in paint order (pre-order).
 List<CaptureNode> flatten(CaptureNode root) {
@@ -23,3 +26,16 @@ CaptureNode nodeFor(CaptureFrame frame, Finder finder) {
   final renderObject = finder.evaluate().single.renderObject;
   return flatten(frame.root).singleWhere((node) => identical(node.renderObject, renderObject));
 }
+
+/// Masks nothing, so tests can read what a node captured.
+const MaskingConfig allShown = MaskingConfig(
+  mode: MaskingMode.custom,
+  maskApplicationText: false,
+  maskUserInputText: false,
+  maskAllImages: false,
+  maskAllUserTouches: false,
+);
+
+/// A walker whose masking shows everything but password fields.
+RenderTreeWalker unmaskedWalker({NodeExtractor? extractor}) =>
+    RenderTreeWalker(extractor: extractor, masking: MaskingEngine(config: allShown));
