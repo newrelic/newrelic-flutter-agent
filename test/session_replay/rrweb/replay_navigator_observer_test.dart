@@ -60,19 +60,27 @@ void main() {
   group('transitions', () {
     late int starts;
     late int settles;
+    late int needed;
     late GlobalKey<NavigatorState> navigatorKey;
     late BuildContext homeContext;
 
     setUp(() {
       starts = 0;
       settles = 0;
+      needed = 0;
     });
 
     Future<void> pumpApp(WidgetTester tester) async {
       navigatorKey = GlobalKey<NavigatorState>();
       await tester.pumpWidget(MaterialApp(
         navigatorKey: navigatorKey,
-        navigatorObservers: [ReplayNavigatorObserver(() => settles++, onTransitionStart: () => starts++)],
+        navigatorObservers: [
+          ReplayNavigatorObserver(
+            () => settles++,
+            onTransitionStart: () => starts++,
+            onSnapshotNeeded: () => needed++,
+          ),
+        ],
         home: Builder(builder: (context) {
           homeContext = context;
           return const Text('home');
@@ -82,6 +90,7 @@ void main() {
       // The home route is pushed as the app starts; count from the changes after it.
       starts = 0;
       settles = 0;
+      needed = 0;
     }
 
     MaterialPageRoute<void> page(String label) => MaterialPageRoute<void>(builder: (_) => Text(label));
@@ -124,14 +133,12 @@ void main() {
         pageBuilder: (_, __, ___) => const Text('instant'),
       ));
       await tester.pump();
-      expect(starts, 0);
-      expect(settles, 1);
+      expect([starts, settles, needed], [0, 0, 1], reason: 'no transition to wait for');
       navigatorKey.currentState!.pop();
       await tester.pump();
-      expect(starts, 0);
-      expect(settles, 2);
+      expect([starts, settles, needed], [0, 0, 2]);
       await tester.pumpAndSettle();
-      expect(settles, 2);
+      expect([starts, settles, needed], [0, 0, 2]);
     });
 
     testWidgets('removing a route below the top settles at once', (tester) async {
@@ -143,12 +150,41 @@ void main() {
       await tester.pumpAndSettle();
       starts = 0;
       settles = 0;
+      needed = 0;
       navigatorKey.currentState!.removeRoute(below);
       await tester.pump();
-      expect(starts, 0);
-      expect(settles, 1);
+      expect([starts, settles, needed], [0, 0, 1]);
       await tester.pumpAndSettle();
-      expect(settles, 1);
+      expect([starts, settles, needed], [0, 0, 1]);
+    });
+
+    testWidgets('pushAndRemoveUntil starts one transition, settles once, and asks for a snapshot for the removals',
+        (tester) async {
+      await pumpApp(tester);
+      navigatorKey.currentState!.pushAndRemoveUntil(page('home2'), (_) => false);
+      await tester.pump();
+      expect(starts, 1);
+      expect(settles, 0, reason: 'a removal must not end the transition that has just started');
+      expect(needed, greaterThanOrEqualTo(1));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(settles, 0);
+      await tester.pumpAndSettle();
+      expect([starts, settles], [1, 1]);
+    });
+
+    testWidgets('two overlapping pushes start two transitions and settle each when its own animation ends',
+        (tester) async {
+      await pumpApp(tester);
+      navigatorKey.currentState!.push(timedPage('a', 200));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      navigatorKey.currentState!.push(timedPage('b', 600));
+      await tester.pump();
+      expect(starts, 2);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(settles, 1, reason: 'the first route has finished, the second has not');
+      await tester.pumpAndSettle();
+      expect([starts, settles], [2, 2]);
     });
 
     testWidgets('a replacement settles once, after the transition', (tester) async {
@@ -191,3 +227,10 @@ void main() {
     });
   });
 }
+
+/// A route with a fixed transition time, so tests can overlap transitions exactly.
+PageRouteBuilder<void> timedPage(String label, int milliseconds) => PageRouteBuilder<void>(
+      transitionDuration: Duration(milliseconds: milliseconds),
+      reverseTransitionDuration: Duration(milliseconds: milliseconds),
+      pageBuilder: (_, __, ___) => Scaffold(body: Text(label)),
+    );

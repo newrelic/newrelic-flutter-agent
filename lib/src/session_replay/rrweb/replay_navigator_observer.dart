@@ -5,24 +5,35 @@
 
 import 'package:flutter/widgets.dart';
 
-/// Calls [_onRouteSettled] once for every route that is pushed, popped, replaced or removed,
-/// dialogs and sheets included, when its transition has finished, so the recorder can take a new
-/// full snapshot of the screen that is left rather than of both screens mid-transition.
+/// Reports every route that is pushed, popped, replaced or removed, dialogs and sheets included,
+/// so the recorder can take a new full snapshot of the screen that is left rather than of both
+/// screens mid-transition.
 ///
-/// A route with no animation, or one that has already finished, settles at once. For a route that
-/// is still animating, [onTransitionStart] is called first, then [_onRouteSettled] on the
+/// A route that is still animating calls [onTransitionStart], then [_onRouteSettled] on the
 /// animation's first `completed` or `dismissed` status. Pass the recorder's `holdForTransition` as
-/// [onTransitionStart] so it emits nothing in between. If the animation is disposed before it
-/// finishes, [_onRouteSettled] is never called, and the recorder's own time limit ends the hold.
+/// [onTransitionStart] so it emits nothing in between. Transitions can overlap, so every
+/// [onTransitionStart] is followed by its own [_onRouteSettled]. If the animation is disposed
+/// before it finishes, [_onRouteSettled] is never called, and the recorder's own time limit ends
+/// the hold.
+///
+/// A route with no animation, one that has already finished, and a removal have no transition to
+/// wait for. They call [onSnapshotNeeded] and nothing else, so they can't end the transition of
+/// another route that is still running. It defaults to [_onRouteSettled], for a caller that has
+/// no hold to keep.
 ///
 /// A [Navigator] reports only its own routes: add one observer to every Navigator that holds
 /// screens, a nested one included.
 class ReplayNavigatorObserver extends NavigatorObserver {
-  ReplayNavigatorObserver(this._onRouteSettled, {VoidCallback? onTransitionStart})
-      : _onTransitionStart = onTransitionStart;
+  ReplayNavigatorObserver(
+    this._onRouteSettled, {
+    VoidCallback? onTransitionStart,
+    VoidCallback? onSnapshotNeeded,
+  })  : _onTransitionStart = onTransitionStart,
+        _onSnapshotNeeded = onSnapshotNeeded ?? _onRouteSettled;
 
   final VoidCallback _onRouteSettled;
   final VoidCallback? _onTransitionStart;
+  final VoidCallback _onSnapshotNeeded;
 
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) => _settleWith(route);
@@ -34,13 +45,13 @@ class ReplayNavigatorObserver extends NavigatorObserver {
   void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) => _settleWith(newRoute);
 
   @override
-  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) => _onRouteSettled();
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) => _onSnapshotNeeded();
 
   /// Settles once the animation of [route], the route whose transition decides the new screen.
   void _settleWith(Route<dynamic>? route) {
     final animation = route is TransitionRoute ? route.animation : null;
     if (route == null || animation == null || _isFinished(route, animation.status)) {
-      _onRouteSettled();
+      _onSnapshotNeeded();
       return;
     }
     _onTransitionStart?.call();

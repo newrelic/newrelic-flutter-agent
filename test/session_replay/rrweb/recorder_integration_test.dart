@@ -64,7 +64,11 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       navigatorKey: navigatorKey,
       navigatorObservers: [
-        ReplayNavigatorObserver(recorder.requestFullSnapshot, onTransitionStart: recorder.holdForTransition),
+        ReplayNavigatorObserver(
+          recorder.transitionSettled,
+          onTransitionStart: recorder.holdForTransition,
+          onSnapshotNeeded: recorder.requestFullSnapshot,
+        ),
       ],
       home: Scaffold(body: Center(child: ElevatedButton(onPressed: () {}, child: const Text('Go')))),
     ));
@@ -95,4 +99,84 @@ void main() {
       recorder.stop();
     }
   });
+
+  group('holding across several route changes', () {
+    late List<List<Map<String, dynamic>>> batches;
+    late SessionReplayRecorder recorder;
+    late GlobalKey<NavigatorState> navigatorKey;
+
+    Future<void> pumpApp(WidgetTester tester) async {
+      batches = <List<Map<String, dynamic>>>[];
+      recorder = SessionReplayRecorder(onEvents: batches.add);
+      navigatorKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(MaterialApp(
+        navigatorKey: navigatorKey,
+        navigatorObservers: [
+          ReplayNavigatorObserver(
+            recorder.transitionSettled,
+            onTransitionStart: recorder.holdForTransition,
+            onSnapshotNeeded: recorder.requestFullSnapshot,
+          ),
+        ],
+        home: const Scaffold(body: Text('Home')),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    MaterialPageRoute<void> page(String label) => MaterialPageRoute<void>(builder: (_) => Scaffold(body: Text(label)));
+
+    testWidgets('pushAndRemoveUntil holds until the new screen has settled, then snapshots it alone', (tester) async {
+      await pumpApp(tester);
+      final walker = unmaskedWalker();
+      recorder.start();
+      addTearDown(recorder.stop);
+      recorder.onFrame(walker.capture()!);
+      expect(batches, hasLength(1));
+
+      navigatorKey.currentState!.pushAndRemoveUntil(page('Next'), (_) => false);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      recorder.onFrame(walker.capture()!);
+      expect(batches, hasLength(1), reason: 'the removal must not end the hold at the start of the animation');
+
+      await tester.pumpAndSettle();
+      recorder.onFrame(walker.capture()!);
+      expect(batches, hasLength(2));
+      expect(batches.last.map((e) => e['type']), [4, 2]);
+      final snapshot = jsonEncode(batches.last[1]);
+      expect(snapshot, contains('Next'));
+      expect(snapshot, isNot(contains('Home')));
+    });
+
+    testWidgets('a second push holds until it too has settled', (tester) async {
+      await pumpApp(tester);
+      final walker = unmaskedWalker();
+      recorder.start();
+      addTearDown(recorder.stop);
+      recorder.onFrame(walker.capture()!);
+
+      navigatorKey.currentState!.push(timedPage('First', 200));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      navigatorKey.currentState!.push(timedPage('Second', 600));
+      await tester.pump();
+      // The first route has finished by now; the second is only a little way in.
+      await tester.pump(const Duration(milliseconds: 250));
+      recorder.onFrame(walker.capture()!);
+      expect(batches, hasLength(1), reason: 'the second transition is still running');
+
+      await tester.pumpAndSettle();
+      recorder.onFrame(walker.capture()!);
+      expect(batches, hasLength(2));
+      expect(batches.last.map((e) => e['type']), [4, 2]);
+      expect(jsonEncode(batches.last[1]), contains('Second'));
+    });
+  });
 }
+
+/// A route with a fixed transition time, so tests can overlap transitions exactly.
+PageRouteBuilder<void> timedPage(String label, int milliseconds) => PageRouteBuilder<void>(
+      transitionDuration: Duration(milliseconds: milliseconds),
+      reverseTransitionDuration: Duration(milliseconds: milliseconds),
+      pageBuilder: (_, __, ___) => Scaffold(body: Text(label)),
+    );

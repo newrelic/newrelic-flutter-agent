@@ -22,7 +22,7 @@ typedef ReplayEventSink = void Function(List<Map<String, dynamic>> events);
 
 /// Turns captured frames, route changes and pointer events into rrweb events.
 ///
-/// A frame becomes a Meta + FullSnapshot on the first frame, after [requestFullSnapshot] (a
+/// A frame becomes a Meta + FullSnapshot on the first frame, after [requestFullSnapshot] or [transitionSettled] (a
 /// route change), once a new viewport size has held for two frames, and every [snapshotInterval]
 /// whether or not anything changed. Any other frame becomes one mutation, or nothing if it looks
 /// the same.
@@ -36,9 +36,9 @@ typedef ReplayEventSink = void Function(List<Map<String, dynamic>> events);
 /// feeds, so an app that already uses that observer needs no other setup.
 ///
 /// A route change is not snapshotted at once: mid-transition both screens are on stage. A
-/// navigator observer calls [holdForTransition] when the transition starts, and the recorder emits
-/// nothing, so the replay keeps showing the last screen, until [requestFullSnapshot] arrives once
-/// the transition has settled. If that never happens, the first frame at least [maxTransitionHold]
+/// navigator observer calls [holdForTransition] when a transition starts, and the recorder emits
+/// nothing, so the replay keeps showing the last screen, until [transitionSettled] has arrived for
+/// every transition held for. If that never happens, the first frame at least [maxTransitionHold]
 /// after the first held one ends the hold and takes the snapshot anyway.
 ///
 /// While running, the gesture binding's pointer router holds a reference to the recorder, from
@@ -88,7 +88,12 @@ class SessionReplayRecorder {
 
   bool _running = false;
   bool _snapshotRequested = false;
-  bool _holding = false;
+
+  /// The route transitions still running, from [holdForTransition] to [transitionSettled]. Frames
+  /// are held while there is one or more.
+  int _pendingTransitions = 0;
+
+  bool get _holding => _pendingTransitions > 0;
 
   /// The timestamp of the first frame skipped by the current hold, once there is one.
   int? _holdStartedAt;
@@ -117,7 +122,12 @@ class SessionReplayRecorder {
     if (attachPointerRoute) GestureBinding.instance.pointerRouter.addGlobalRoute(handlePointer);
     _running = true;
     // The app's NewRelicNavigationObserver reports route changes through this hub.
-    ReplayRouteSignals.attach(this, onTransitionStart: holdForTransition, onSettled: requestFullSnapshot);
+    ReplayRouteSignals.attach(
+      this,
+      onTransitionStart: holdForTransition,
+      onSettled: transitionSettled,
+      onSnapshotNeeded: requestFullSnapshot,
+    );
   }
 
   /// Stops recording, removes the pointer route (releasing the router's reference to this
@@ -128,7 +138,7 @@ class SessionReplayRecorder {
     ReplayRouteSignals.detach(this);
     if (attachPointerRoute) GestureBinding.instance.pointerRouter.removeGlobalRoute(handlePointer);
     _snapshotRequested = false;
-    _holding = false;
+    _pendingTransitions = 0;
     _holdStartedAt = null;
     _nextPeriodicAt = null;
     _previous = null;
@@ -139,19 +149,28 @@ class SessionReplayRecorder {
     _touch.frame = null;
   }
 
-  /// Emits nothing from the next frame on, until [requestFullSnapshot] or [maxTransitionHold]
-  /// ends the hold. A navigator observer calls this when a route transition starts.
+  /// Emits nothing from the next frame on, until every transition held for has called
+  /// [transitionSettled], or [maxTransitionHold] ends the hold. A navigator observer calls this
+  /// when a route transition starts. Transitions can overlap, so each call needs its own
+  /// [transitionSettled].
   void holdForTransition() {
-    if (_running) _holding = true;
+    if (_running) _pendingTransitions++;
   }
 
-  /// Takes a full snapshot at the next frame, and ends any [holdForTransition]. A navigator
-  /// observer calls this once a route change has settled.
-  void requestFullSnapshot() {
+  /// A transition that [holdForTransition] announced has settled: takes a full snapshot at the
+  /// next frame, once no other transition is still running.
+  void transitionSettled() {
     if (!_running) return;
+    if (_pendingTransitions > 0) _pendingTransitions--;
+    if (_pendingTransitions == 0) _holdStartedAt = null;
     _snapshotRequested = true;
-    _holding = false;
-    _holdStartedAt = null;
+  }
+
+  /// Takes a full snapshot at the next frame, or at the first one after the hold if a transition
+  /// is running. It never ends a hold: a navigator observer calls this for a route change that has
+  /// no transition of its own to wait for, such as a removal.
+  void requestFullSnapshot() {
+    if (_running) _snapshotRequested = true;
   }
 
   void onFrame(CaptureFrame frame) {
@@ -172,7 +191,7 @@ class SessionReplayRecorder {
   bool _skipHeldFrame(int timestamp) {
     final startedAt = _holdStartedAt ??= timestamp;
     if (timestamp - startedAt < maxTransitionHold.inMilliseconds) return true;
-    _holding = false;
+    _pendingTransitions = 0;
     _holdStartedAt = null;
     _snapshotRequested = true;
     return false;
@@ -192,7 +211,6 @@ class SessionReplayRecorder {
     final tree = _builder.build(frame);
     // Moves buffered since the last frame happened before it.
     final events = <Map<String, dynamic>>[..._touch.flush()];
-    _touch.frame = frame;
     final previous = _previous;
     final sizeHeld = _sizeHeld(frame.viewportSize);
     final full = previous == null || _snapshotRequested || periodicDue || sizeHeld;
@@ -209,6 +227,9 @@ class SessionReplayRecorder {
     }
     _previous = tree;
     _emit(events);
+    // Only once the player has the frame: if the diff or the sink threw, touches keep hit-testing
+    // against the last frame it did get.
+    _touch.frame = frame;
   }
 
   /// Whether a periodic snapshot is due at [timestamp]. Runs on every frame so the cadence keeps

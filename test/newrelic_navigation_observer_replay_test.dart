@@ -132,6 +132,20 @@ void main() {
     ]);
   });
 
+  testWidgets('with no recorder running the observer adds no listener to a route animation', (tester) async {
+    await pumpApp(tester);
+    final idle = _CountingRoute();
+    navigatorKey.currentState!.push(idle);
+    await tester.pumpAndSettle();
+    expect(idle.statusListenersAdded, 0);
+
+    recorder.start();
+    final watched = _CountingRoute();
+    navigatorKey.currentState!.push(watched);
+    await tester.pumpAndSettle();
+    expect(watched.statusListenersAdded, 1, reason: 'the same route is observed once a recorder is attached');
+  });
+
   testWidgets('a replay callback that throws does not stop the breadcrumb', (tester) async {
     await pumpApp(tester);
     final owner = Object();
@@ -139,6 +153,7 @@ void main() {
       owner,
       onTransitionStart: () => throw StateError('start'),
       onSettled: () => throw StateError('settled'),
+      onSnapshotNeeded: () => throw StateError('needed'),
     );
     addTearDown(() => ReplayRouteSignals.detach(owner));
 
@@ -149,4 +164,32 @@ void main() {
     expect(breadcrumbs(), hasLength(1));
     expect((breadcrumbs().single.arguments as Map)['eventAttributes'], containsPair('to', 'Next'));
   });
+}
+
+/// A page route whose animation counts the status listeners added to it.
+class _CountingRoute extends PageRouteBuilder<void> {
+  _CountingRoute() : super(pageBuilder: (_, __, ___) => const Scaffold(body: Text('counting')));
+
+  _CountingAnimation? _counting;
+
+  int get statusListenersAdded => _counting?.added ?? 0;
+
+  @override
+  Animation<double>? get animation {
+    final real = super.animation;
+    if (real == null) return null;
+    return _counting ??= _CountingAnimation(real);
+  }
+}
+
+class _CountingAnimation extends ProxyAnimation {
+  _CountingAnimation(Animation<double> parent) : super(parent);
+
+  int added = 0;
+
+  @override
+  void addStatusListener(AnimationStatusListener listener) {
+    added++;
+    super.addStatusListener(listener);
+  }
 }

@@ -261,7 +261,7 @@ void main() {
       recorder.onFrame(frame(ts: 1100, childRect: moved));
       recorder.onFrame(frame(ts: 1200, childRect: const Rect.fromLTWH(9, 0, 10, 10)));
       expect(batches, hasLength(1), reason: 'no diff and no snapshot while the transition runs');
-      recorder.requestFullSnapshot();
+      recorder.transitionSettled();
       recorder.onFrame(frame(ts: 1300, childRect: moved));
       expect(batches, hasLength(2));
       expect(types(batches[1]), [4, 2]);
@@ -275,7 +275,7 @@ void main() {
       recorder.onFrame(frame());
       recorder.holdForTransition();
       recorder.onFrame(frame(ts: 1100));
-      recorder.requestFullSnapshot();
+      recorder.transitionSettled();
       recorder.onFrame(frame(ts: 1200));
       expect(types(batches[1]), [4, 2]);
     });
@@ -336,7 +336,7 @@ void main() {
       recorder.onFrame(frame());
       recorder.holdForTransition();
       recorder.onFrame(frame(ts: 30000));
-      recorder.requestFullSnapshot();
+      recorder.transitionSettled();
       recorder.onFrame(frame(ts: 31000));
       expect(batches, hasLength(2));
       recorder.onFrame(frame(ts: 60999));
@@ -351,11 +351,78 @@ void main() {
       recorder.holdForTransition();
       recorder.onFrame(frame(ts: 61000));
       expect(batches, hasLength(1));
-      recorder.requestFullSnapshot();
+      recorder.transitionSettled();
       recorder.onFrame(frame(ts: 61500));
       expect(batches, hasLength(2));
       recorder.onFrame(frame(ts: 62000));
       expect(batches, hasLength(2), reason: 'the missed boundary produced no second snapshot');
+    });
+
+    test('overlapping transitions hold until the last one settles', () {
+      recorder.onFrame(frame());
+      recorder.holdForTransition();
+      recorder.holdForTransition();
+      recorder.transitionSettled();
+      recorder.onFrame(frame(ts: 1100, childRect: moved));
+      expect(batches, hasLength(1), reason: 'the second transition is still running');
+      recorder.transitionSettled();
+      recorder.onFrame(frame(ts: 1200, childRect: moved));
+      expect(batches, hasLength(2));
+      expect(types(batches[1]), [4, 2]);
+      recorder.onFrame(frame(ts: 1300, childRect: moved));
+      expect(batches, hasLength(2));
+    });
+
+    test('a snapshot request during a hold waits for the hold to end', () {
+      recorder.onFrame(frame());
+      recorder.holdForTransition();
+      recorder.requestFullSnapshot();
+      recorder.onFrame(frame(ts: 1100, childRect: moved));
+      expect(batches, hasLength(1), reason: 'a removed route does not end the transition that is running');
+      recorder.transitionSettled();
+      recorder.onFrame(frame(ts: 1200, childRect: moved));
+      expect(batches, hasLength(2));
+      expect(types(batches[1]), [4, 2]);
+      recorder.onFrame(frame(ts: 1300, childRect: moved));
+      expect(batches, hasLength(2), reason: 'one snapshot covers both requests');
+    });
+
+    test('a settle with no hold takes a snapshot and does not stop the next hold from holding', () {
+      recorder.onFrame(frame());
+      recorder.transitionSettled();
+      recorder.onFrame(frame(ts: 1100));
+      expect(types(batches[1]), [4, 2]);
+      recorder.holdForTransition();
+      recorder.onFrame(frame(ts: 1200, childRect: moved));
+      expect(batches, hasLength(2), reason: 'an earlier stray settle must not have left a negative count');
+    });
+
+    test('the hold limit clears every pending transition', () {
+      recorder.onFrame(frame());
+      recorder.holdForTransition();
+      recorder.holdForTransition();
+      recorder.onFrame(frame(ts: 2000, childRect: moved));
+      recorder.onFrame(frame(ts: 4000, childRect: moved));
+      expect(batches, hasLength(2));
+      expect(types(batches[1]), [4, 2]);
+      recorder.holdForTransition();
+      recorder.onFrame(frame(ts: 4100, childRect: const Rect.fromLTWH(9, 0, 10, 10)));
+      expect(batches, hasLength(2));
+      recorder.transitionSettled();
+      recorder.onFrame(frame(ts: 4200, childRect: const Rect.fromLTWH(9, 0, 10, 10)));
+      expect(batches, hasLength(3), reason: 'one settle ends the one hold taken after the limit');
+    });
+
+    test('stop clears every pending transition', () {
+      recorder.onFrame(frame());
+      recorder.holdForTransition();
+      recorder.holdForTransition();
+      recorder.stop();
+      recorder.start();
+      recorder.onFrame(frame(ts: 2000));
+      recorder.onFrame(frame(ts: 2100, childRect: moved));
+      expect(batches, hasLength(3));
+      expect(types(batches[2]), [3]);
     });
 
     test('a hold time that is not positive is rejected', () {
@@ -401,6 +468,34 @@ void main() {
       expect(received, hasLength(2));
       expect(types(received[0]), [4, 2]);
       expect(types(received[1]), [4, 2]);
+    });
+  });
+
+  group('touches after a failed frame', () {
+    test('hit-test against the last frame the sink accepted', () {
+      final received = <List<Map<String, dynamic>>>[];
+      var calls = 0;
+      final flaky = SessionReplayRecorder(
+        onEvents: (events) {
+          calls++;
+          if (calls == 2) throw StateError('sink failed');
+          received.add(events);
+        },
+        clock: () => now,
+        ids: ids,
+        attachPointerRoute: false,
+      )..start();
+      addTearDown(flaky.stop);
+
+      flaky.onFrame(frame());
+      // The player never got this frame, where the touched node is touch-masked.
+      flaky.onFrame(frame(ts: 2000, childRect: const Rect.fromLTWH(1, 0, 10, 10), childTouchMasked: true));
+      flaky.handlePointer(PointerDownEvent(pointer: 1, position: const Offset(5, 5)));
+      flaky.handlePointer(PointerUpEvent(pointer: 1, position: const Offset(5, 5)));
+
+      final touches = received.expand((batch) => batch).where((e) => (e['data'] as Map)['source'] == 2).toList();
+      expect(touches, hasLength(2));
+      expect((touches.first['data'] as Map)['id'], ids.idFor(objects.child));
     });
   });
 

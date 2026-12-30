@@ -27,6 +27,7 @@ class NewRelicNavigationObserver extends RouteObserver<PageRoute<dynamic>> {
   final ReplayNavigatorObserver _replayObserver = ReplayNavigatorObserver(
     ReplayRouteSignals.routeSettled,
     onTransitionStart: ReplayRouteSignals.transitionStart,
+    onSnapshotNeeded: ReplayRouteSignals.snapshotNeeded,
   );
 
   static bool _replayFailureLogged = false;
@@ -70,6 +71,9 @@ class NewRelicNavigationObserver extends RouteObserver<PageRoute<dynamic>> {
   /// Session replay must never break the app's navigation or its breadcrumbs, so a failure here is
   /// logged once and swallowed.
   void _forwardToReplay(void Function(ReplayNavigatorObserver observer) forward) {
+    // With no recorder running there is nothing to tell, so skip the replay observer's work,
+    // including the animation listener it adds to a route.
+    if (!ReplayRouteSignals.isAttached) return;
     try {
       forward(_replayObserver);
     } catch (error, stackTrace) {
