@@ -1,0 +1,53 @@
+name: Test
+
+# Runs the same checks release.yml runs at release time, on every pull request (whatever
+# branch it targets, so PRs in a stack are covered) and on every merge to main.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Analyze and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Not using subosito/flutter-action: it is a composite action that nests an
+      # unpinned `actions/cache`, which the repo's SHA-pinning policy rejects
+      # ("all actions must be pinned to a full-length commit SHA"). Same install as
+      # release.yml: the latest stable 3.x SDK, directly.
+      - name: Setup Flutter
+        run: |
+          FLUTTER_VERSION=$(curl -fsSL https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json \
+            | jq -r '[.releases[] | select(.channel == "stable") | select(.version | startswith("3."))][0].version')
+          if [ -z "$FLUTTER_VERSION" ] || [ "$FLUTTER_VERSION" = "null" ]; then
+            echo "::error::Could not resolve latest stable Flutter 3.x version"
+            exit 1
+          fi
+          echo "Installing Flutter $FLUTTER_VERSION"
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/flutter/bin/cache/dart-sdk/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" --version
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze code
+        run: flutter analyze
+
+      - name: Run tests
+        run: flutter test
